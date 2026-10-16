@@ -40,8 +40,15 @@ LOG_DIR = ROOT / "results/logs"
 
 # Each test: name, what it checks, and either
 #   "cmd": a command to run, or
-#   "tb": top testbench file + "src": RTL files  (compiled with iverilog, run with vvp)
+#   "tb": top testbench file + "src": RTL files  (run in XSim or Icarus)
+#         optional "inc": extra include folders, "plusargs": extra +ARG=value for the run
 # "pre": commands to run first (e.g. make test vectors)
+
+# the processor: every file in rtl/core and rtl/fpu (the FPU goes away in Step 3)
+CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/")
+                  for d in ("rtl/core", "rtl/fpu") for p in (ROOT / d).glob("*.v"))
+CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
+
 TESTS = [
     {"name": "headers",
      "about": "C and Python constants match rtl/include/*.vh (no stale generated files)",
@@ -65,6 +72,18 @@ TESTS = [
     {"name": "uart",
      "about": "uart_tx/uart_rx: frame shape, 256-byte loopback, back-to-back, 3% clock error, glitch, reset",
      "tb": "tb/periph/tb_uart_loopback.v", "src": ["rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"]},
+    {"name": "core_directed",
+     "about": "core vs ISS: 10 hand-written hazard programs (load-use, forwarding, flush, x0, MMIO stall...)",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=directed"]},
+    {"name": "core_random",
+     "about": "core vs ISS: 40 random programs (seed 1), regs + D-BRAM + MMIO writes must match",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=random"]},
+    {"name": "core_smoke",
+     "about": "core vs ISS: the compiled C smoke program (divide gives 0 until Step 5)",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=smoke"]},
 ]
 
 
@@ -92,8 +111,24 @@ def tool(bin_dir, name):
     return name
 
 
-def run(cmd, timeout=600, cwd=ROOT):
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")   # never run stale cached Python
+def clean_env_for_vivado(bin_dir):
+    """Environment for Vivado tools with a minimal PATH.
+    Other programs on PATH (old 32-bit MinGW, msys, cygwin, Anaconda) ship DLLs with the
+    same names Vivado uses; Windows then loads the wrong one and Vivado crashes
+    (0xc000007b or EXCEPTION_ACCESS_VIOLATION). So Vivado only sees its own folder
+    and Windows' system folders."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if os.name == "nt":
+        sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+        parts = [bin_dir, os.path.join(sysroot, "System32"), sysroot, os.path.join(sysroot, "System32", "Wbem")]
+    else:
+        parts = [bin_dir, "/usr/bin", "/bin"]
+    env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def run(cmd, timeout=600, cwd=ROOT, env=None):
+    env = env or dict(os.environ, PYTHONDONTWRITEBYTECODE="1")   # never run stale cached Python
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
@@ -121,16 +156,18 @@ def run_test(t):
         work.mkdir(parents=True, exist_ok=True)
         top = Path(t["tb"]).stem
         files = [str(ROOT / f) for f in [t["tb"]] + t["src"]]
+        incs = [x for d in ["rtl/include"] + t.get("inc", []) for x in ("-i", str(ROOT / d))]
+        plus = [x for pa in t.get("plusargs", []) for x in ("-testplusarg", pa)]
         steps = [
-            [tool(VIVADO, "xvlog"), "-i", str(ROOT / "rtl/include")] + files,
+            [tool(VIVADO, "xvlog")] + incs + files,
             # -mt off: xelab's multi-threaded compile crashes on some Windows setups
             [tool(VIVADO, "xelab"), "-mt", "off", "-debug", "off", top, "-s", top + "_sim"],
             # VECDIR is relative so paths with spaces don't matter: build/xsim/<name> -> SI
-            [tool(VIVADO, "xsim"), top + "_sim", "-R", "-testplusarg", "VECDIR=../../../tb/vectors"],
+            [tool(VIVADO, "xsim"), top + "_sim", "-R", "-testplusarg", "VECDIR=../../../tb/vectors"] + plus,
         ]
         code, dt = 0, 0.0
         for i, st in enumerate(steps):
-            code, out, dt = run(st, cwd=work)
+            code, out, dt = run(st, cwd=work, env=clean_env_for_vivado(VIVADO))
             log.append(f"$ {' '.join(st)}\n{out}\n[exit code {code}]")
             # Vivado's .bat wrappers on Windows don't always return a clean exit code,
             # so a step fails only if it printed an ERROR (or the tool couldn't start).
@@ -144,12 +181,13 @@ def run_test(t):
             return "SKIP", "no Verilog simulator: install Vivado or Icarus Verilog", 0.0
         SIM_DIR.mkdir(parents=True, exist_ok=True)
         vvp = SIM_DIR / f"{t['name']}.vvp"
-        comp = ["iverilog", "-g2001", "-Wall", "-I", "rtl/include", "-o", str(vvp), t["tb"]] + t["src"]
+        incs = [x for d in ["rtl/include"] + t.get("inc", []) for x in ("-I", d)]
+        comp = ["iverilog", "-g2001", "-Wall"] + incs + ["-o", str(vvp), t["tb"]] + t["src"]
         code, out, _ = run(comp)
         log.append(f"$ {' '.join(comp)}\n{out}")
         if code != 0:
             return "FAIL", "\n".join(log), 0.0
-        code, out, dt = run(["vvp", "-n", str(vvp), "+VECDIR=tb/vectors"])
+        code, out, dt = run(["vvp", "-n", str(vvp), "+VECDIR=tb/vectors"] + ["+" + pa for pa in t.get("plusargs", [])])
         log.append(out)
     text = "\n".join(log)
     if "TEST PASSED" in text and "TEST FAILED" not in text and code == 0:
@@ -176,8 +214,8 @@ def write_vivado_tcl(check=False):
         "set root [file normalize [file join [file dirname [info script]] ..]]",
         "set proj_dir [file join $root vivado hft_sim]",
         "create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force",
-        "set inc [file join $root rtl include]",
-        "set_property include_dirs [list $inc] [get_filesets sources_1]",
+        "set inc [list [file join $root rtl include] [file join $root rtl core]]",
+        "set_property include_dirs $inc [get_filesets sources_1]",
     ]
     if rtl:
         lines.append("add_files -fileset sources_1 [list " + " ".join(f"[file join $root {f}]" for f in rtl) + "]")
@@ -192,11 +230,12 @@ def write_vivado_tcl(check=False):
             f"# {t['name']}: {t['about']}",
             f"create_fileset -simset {name}",
             f"add_files -fileset {name} [file join $root {t['tb']}]",
-            f"set_property include_dirs [list $inc] [get_filesets {name}]",
+            f"set_property include_dirs $inc [get_filesets {name}]",
             f"set_property top {top} [get_filesets {name}]",
             f"set_property top_lib xil_defaultlib [get_filesets {name}]",
             f"set_property -name {{xsim.simulate.runtime}} -value {{all}} -objects [get_filesets {name}]",
-            f"set_property -name {{xsim.simulate.xsim.more_options}} -value \"-testplusarg VECDIR=$vecdir\" "
+            f"set_property -name {{xsim.simulate.xsim.more_options}} -value \"-testplusarg VECDIR=$vecdir"
+            + "".join(f" -testplusarg {pa}" for pa in t.get("plusargs", [])) + "\" "
             f"-objects [get_filesets {name}]",
             "",
         ]
