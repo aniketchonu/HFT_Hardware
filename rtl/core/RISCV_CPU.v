@@ -491,7 +491,13 @@ module RISCV_CPU (
             mmio_stall_r   <= 1'b0;
         end else begin
             mmio_rd_data_r <= mmio_rd_data;
-            mmio_en_r      <= mmio_en;
+            // FIX (HFT Step 1): this used to be "mmio_en_r <= mmio_en". An MMIO load sits in
+            // MEM for 2 cycles, so mmio_en_r was still 1 in the cycle AFTER it, and a
+            // D-BRAM load right behind an MMIO access got the MMIO data instead of its
+            // own (same after an MMIO store). The registered MMIO data belongs to the
+            // load in MEM only in the cycle right after its stall cycle.
+            // Found by tb_core directed/mmio (x6, x9).
+            mmio_en_r      <= mmio_stall;
             // Unconditional toggle prevents stall mis-ordering
             // with respect to cache-miss pipeline freezes.
             mmio_stall_r <= mmio_ren && !mmio_stall_r;
