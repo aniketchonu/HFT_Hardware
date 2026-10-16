@@ -8,7 +8,7 @@ The design is in the design PDF. How we test everything is in `docs/VERIFICATION
 
 ```
 rtl/include/   message format + address map (the ONE place they're defined)
-rtl/core/      the processor (based on the seniors' RV5)
+rtl/core/      the processor (5-stage RV32IM pipeline)
 rtl/periph/    UART
 rtl/feed/      feed BRAM, parser (later: classifier, dispatcher)
 rtl/orderbook/ order book
@@ -33,7 +33,7 @@ results/       test logs and summaries
 ## One-time setup (Windows)
 
 1. **Python 3**: you already have it (Anaconda works).
-2. **Vivado**: already installed. The test script finds it by itself in `C:\Xilinx\Vivado\<version>\bin`. If yours is somewhere else, set `VIVADO_BIN` to that `bin` folder.
+2. **Vivado**: already installed. The test script looks in the usual places (`C:\Xilinx\Vivado\<version>\bin`, `D:\Vivado\<version>\Vivado\bin`, ...). If yours is somewhere else, set `VIVADO_BIN` to the folder that has `xvlog.bat` in it.
 3. **RISC-V compiler**: only needed to compile C for our cores. Your normal C compiler can't do this, because it makes PC programs, not RISC-V ones. Download xPack RISC-V GCC (https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases), unzip it anywhere, and add its `bin` folder to PATH. Check with `riscv-none-elf-gcc --version`. Without it, everything else still works; only the C test gets skipped.
 
 Our C code is written in old-school C89 style (variables declared at the top of a block, no `for (int i...)`), so older GCC versions are fine too.
@@ -68,6 +68,7 @@ python scripts/build_sw.py smoke         # compile sw/programs/smoke -> build/sm
 python model/rv32im_iss.py build/smoke/imem.hex build/smoke/dmem.hex   # run it on the Python CPU model
 
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
+python model/gen_core_vectors.py         # remake the core test programs + expected answers
 python scripts/gen_headers.py            # after editing anything in rtl/include/
 ```
 
@@ -82,7 +83,7 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 ## Progress
 
 - [x] Step 0: folders, shared definitions, Python models, test runner, C build flow
-- [ ] Step 1: bring in RV5, remove the unrelated accelerators
+- [x] Step 1: core in place, unrelated accelerators removed, core tests added (+ 2 core bugs fixed, see `rtl/core/CHANGES.md`)
 - [ ] Step 2: caches → direct BRAM, keep the stall path as `freeze`
 - [ ] Step 3: remove FPU / Zbb / branch predictor
 - [ ] Step 4: fix the hazard unit's false stalls
