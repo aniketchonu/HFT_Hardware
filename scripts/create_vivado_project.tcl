@@ -8,9 +8,9 @@
 set root [file normalize [file join [file dirname [info script]] ..]]
 set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
-set inc [file join $root rtl include]
-set_property include_dirs [list $inc] [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v]]
+set inc [list [file join $root rtl include] [file join $root rtl core]]
+set_property include_dirs $inc [get_filesets sources_1]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BHT.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/BTB.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/Hazard_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/fpu/fpu_addsub.v] [file join $root rtl/fpu/fpu_cmp.v] [file join $root rtl/fpu/fpu_cvt.v] [file join $root rtl/fpu/fpu_div.v] [file join $root rtl/fpu/fpu_mul.v] [file join $root rtl/fpu/fpu_sqrt.v] [file join $root rtl/fpu/fpu_top.v] [file join $root rtl/fpu/fregfile.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -18,7 +18,7 @@ set vecdir ../../../../../../tb/vectors
 # msg_format: Verilog msg_format.vh macros agree with Python on 2300 messages
 create_fileset -simset sim_msg_format
 add_files -fileset sim_msg_format [file join $root tb/include/tb_msg_format.v]
-set_property include_dirs [list $inc] [get_filesets sim_msg_format]
+set_property include_dirs $inc [get_filesets sim_msg_format]
 set_property top tb_msg_format [get_filesets sim_msg_format]
 set_property top_lib xil_defaultlib [get_filesets sim_msg_format]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_msg_format]
@@ -27,11 +27,38 @@ set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR
 # uart: uart_tx/uart_rx: frame shape, 256-byte loopback, back-to-back, 3% clock error, glitch, reset
 create_fileset -simset sim_uart
 add_files -fileset sim_uart [file join $root tb/periph/tb_uart_loopback.v]
-set_property include_dirs [list $inc] [get_filesets sim_uart]
+set_property include_dirs $inc [get_filesets sim_uart]
 set_property top tb_uart_loopback [get_filesets sim_uart]
 set_property top_lib xil_defaultlib [get_filesets sim_uart]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_uart]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_uart]
+
+# core_directed: core vs ISS: 10 hand-written hazard programs (load-use, forwarding, flush, x0, MMIO stall...)
+create_fileset -simset sim_core_directed
+add_files -fileset sim_core_directed [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_directed]
+set_property top tb_core [get_filesets sim_core_directed]
+set_property top_lib xil_defaultlib [get_filesets sim_core_directed]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_directed]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=directed" -objects [get_filesets sim_core_directed]
+
+# core_random: core vs ISS: 40 random programs (seed 1), regs + D-BRAM + MMIO writes must match
+create_fileset -simset sim_core_random
+add_files -fileset sim_core_random [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_random]
+set_property top tb_core [get_filesets sim_core_random]
+set_property top_lib xil_defaultlib [get_filesets sim_core_random]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_random]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=random" -objects [get_filesets sim_core_random]
+
+# core_smoke: core vs ISS: the compiled C smoke program (divide gives 0 until Step 5)
+create_fileset -simset sim_core_smoke
+add_files -fileset sim_core_smoke [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_smoke]
+set_property top tb_core [get_filesets sim_core_smoke]
+set_property top_lib xil_defaultlib [get_filesets sim_core_smoke]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_smoke]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=smoke" -objects [get_filesets sim_core_smoke]
 
 current_fileset -simset [get_filesets sim_msg_format]
 puts "Project created in $proj_dir. Pick a sim_* set and Run Simulation."
