@@ -6,7 +6,7 @@
  *
  * Why constants live in D-BRAM: our core is Harvard. Loads and stores go to
  * D-BRAM or MMIO and can NOT read I-BRAM. A string literal left in I-BRAM would
- * be unreadable. (RV5's script put .rodata in IMEM; we moved it.)
+ * be unreadable.
  *
  * scripts/build_sw.py turns the ELF into imem.hex and dmem.hex, which Vivado
  * loads into the two BRAMs with $readmemh, so .data needs no copy at start-up.
