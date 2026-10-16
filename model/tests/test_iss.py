@@ -28,44 +28,8 @@ M32 = 0xFFFFFFFF
 ROOT = Path(__file__).resolve().parents[2]
 
 
-# ---------- tiny instruction encoders ----------
-def R(f7, rs2, rs1, f3, rd, op=0x33):
-    return (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
-
-
-def I(imm, rs1, f3, rd, op=0x13):
-    return ((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
-
-
-def S(imm, rs2, rs1, f3):
-    return (((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | 0x23
-
-
-def B(imm, rs2, rs1, f3):
-    return ((((imm >> 12) & 1) << 31) | (((imm >> 5) & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12)
-            | (((imm >> 1) & 0xF) << 8) | (((imm >> 11) & 1) << 7) | 0x63)
-
-
-def U(imm20, rd, op):
-    return ((imm20 & 0xFFFFF) << 12) | (rd << 7) | op
-
-
-def J(imm, rd):
-    return ((((imm >> 20) & 1) << 31) | (((imm >> 1) & 0x3FF) << 21) | (((imm >> 11) & 1) << 20)
-            | (((imm >> 12) & 0xFF) << 12) | (rd << 7) | 0x6F)
-
-
-EBREAK = 0x00100073
-
-
-def li(rd, value):
-    """lui + addi that loads any 32-bit value"""
-    value &= M32
-    lo = value & 0xFFF
-    if lo >= 0x800:
-        lo -= 0x1000
-    hi = ((value - lo) >> 12) & 0xFFFFF
-    return [U(hi, rd, 0x37), I(lo, rd, 0, rd)]
+# instruction encoders live in model/rv32_asm.py (shared with the core tests)
+from rv32_asm import R, I, S, B, U, J, EBREAK, li  # noqa: E402
 
 
 def run(prog, dmem=(), steps=1000):
@@ -219,7 +183,32 @@ def test_uart_and_exit():
     check_eq(iss.x[5], 0, "stopped right after SYS_EXIT")
 
 
-# ---------- 7. compiled program ----------
+# ---------- 7. helpers used by the core tests ----------
+def test_div_returns_zero_switch():
+    """the switch that copies the core's not-yet-connected divider: only DIV/DIVU/REM/REMU change"""
+    prog = li(1, 100) + li(2, 7) + [R(1, 2, 1, 4, 3), R(1, 2, 1, 6, 4), R(1, 2, 1, 0, 5)]   # div, rem, mul
+    normal = run(prog)
+    check_eq((normal.x[3], normal.x[4], normal.x[5]), (14, 2, 700), "spec results")
+    iss = ISS(prog + [EBREAK])
+    iss.div_returns_zero = True
+    iss.run(100)
+    check_eq((iss.x[3], iss.x[4], iss.x[5]), (0, 0, 700), "switch on: divide gives 0, mul unchanged")
+
+
+def test_hex_files_with_address_jump(tmp=ROOT / "build/test_hex"):
+    """write_hex leaves out trailing zeros and ends with '@last 0'; load_hex_words reads it back"""
+    from rv32_asm import write_hex
+    from rv32im_iss import load_hex_words
+    tmp.mkdir(parents=True, exist_ok=True)
+    words = [5, 0, 0xFFFFFFFF, 0, 0]
+    write_hex(tmp / "a.hex", words, 16)
+    back = load_hex_words(tmp / "a.hex")
+    check_eq(len(back), 16, "covers the whole memory")
+    check_eq(back[:5], words, "values")
+    check_eq(sum(back[5:]), 0, "rest is zero")
+
+
+# ---------- 8. compiled program ----------
 def test_smoke_program_passes():
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], capture_output=True, text=True)
     if r.returncode != 0:
