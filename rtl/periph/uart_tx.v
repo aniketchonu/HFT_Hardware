@@ -1,4 +1,5 @@
 // UART transmitter, 8N1. Pulse 'valid' for 1 clk while busy==0 to send 'data'.
+`timescale 1ns/1ps
 module uart_tx #(parameter CLKS_PER_BIT = 868)   // 100 MHz / 115200
 (
     input  wire       clk,
