@@ -1,0 +1,74 @@
+// ============================================================================
+// mmio_map.vh - memory map. ONE place for every address.
+//
+//   0x0000_0000  I-BRAM  (program, 16 KB per core)
+//   0x0001_0000  D-BRAM  (data, rodata, stack, 16 KB shared)
+//   0xF000_0xxx  devices (MMIO). addr[31:28]==F selects MMIO.
+//                addr[11:8] = group: 0 global, 1 lane L, 2 lane M, 3 lane H, F perf
+//                addr[7:4]  = device inside the global group
+//                addr[3:0]  = register (word aligned: 0,4,8,C)
+//
+// scripts/gen_headers.py copies every `define ADDR_* / MEM_* / *_OFF line into
+// sw/lib/mmio_map.h and model/hw_defs.py.
+// ============================================================================
+`ifndef MMIO_MAP_VH
+`define MMIO_MAP_VH
+
+// ---- memories ----
+`define MEM_IMEM_BASE      32'h0000_0000
+`define MEM_IMEM_BYTES     16384
+`define MEM_DMEM_BASE      32'h0001_0000
+`define MEM_DMEM_BYTES     16384
+
+// ---- MMIO decode fields ----
+`define MMIO_PREFIX        4'hF
+`define MMIO_GRP_GLOBAL    4'h0
+`define MMIO_GRP_LANE_L    4'h1
+`define MMIO_GRP_LANE_M    4'h2
+`define MMIO_GRP_LANE_H    4'h3
+`define MMIO_GRP_PERF      4'hF
+
+// ---- global devices (group 0), base addresses ----
+`define ADDR_UART          32'hF000_0000
+`define ADDR_CYCLE         32'hF000_0040
+`define ADDR_MAILBOX       32'hF000_0050
+`define ADDR_CLASSIFIER    32'hF000_0060
+`define ADDR_FEED_CTRL     32'hF000_0070
+`define ADDR_SYS           32'hF000_00F0
+
+// ---- lane bases ----
+`define ADDR_LANE_L        32'hF000_0100
+`define ADDR_LANE_M        32'hF000_0200
+`define ADDR_LANE_H        32'hF000_0300
+`define ADDR_PERF          32'hF000_0F00
+
+// ---- register offsets ----
+// UART
+`define UART_TX_OFF        8'h00   // W: byte to send
+`define UART_STATUS_OFF    8'h04   // R: bit0 tx_busy, bit1 rx_valid
+`define UART_RX_OFF        8'h08   // R: received byte (clears rx_valid)
+// cycle counter
+`define CYCLE_LO_OFF       8'h00   // R: count[31:0]   W: any value clears
+`define CYCLE_HI_OFF       8'h04   // R: count[63:32]  (latched when LO is read)
+`define CYCLE_TIN_OFF      8'h08   // R: time stamp of last message in
+`define CYCLE_TOUT_OFF     8'h0C   // R: time stamp of last decision out
+// feed control
+`define FEED_START_OFF     8'h00   // W: bit0 start/stop
+`define FEED_COUNT_OFF     8'h04   // W: number of messages in feed BRAM
+`define FEED_STATUS_OFF    8'h08   // R: bit0 running, bit1 done, [31:16] bad checksums
+// system
+`define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
+`define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
+// lane (same layout for L, M, H)
+`define LANE_STATUS_OFF    8'h00   // R: bit0 new data since last read
+`define LANE_BID_OFF       8'h04   // R: best bid price
+`define LANE_ASK_OFF       8'h08   // R: best ask price
+`define LANE_DEPTH_OFF     8'h0C   // R: [15:0] best bid qty, [31:16] best ask qty
+`define LANE_IND_OFF       8'h10   // R: indicator (EMA / slope / jump info)
+`define LANE_CFG_OFF       8'h20   // RW: lane parameters
+`define LANE_RISK_OFF      8'h30   // RW: risk limits
+`define LANE_SIGNAL_OFF    8'h3C   // RW: decision 0 none, 1 buy, 2 sell
+
+`define SYS_ID_VALUE       32'h4846_5433
+
+`endif
