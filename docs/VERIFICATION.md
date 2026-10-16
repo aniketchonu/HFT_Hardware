@@ -62,6 +62,39 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_iss` | `model/tests/test_iss.py` | ISS matches the RISC-V spec: M-extension corner cases, every ALU op, branches, loads/stores, x0, errors, MMIO, compiled smoke program |
 | `msg_format` | `tb/include/tb_msg_format.v` | Verilog field macros + checksum agree with Python on 2,308 messages (270 with bad checksums) |
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
+| `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 10 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load |
+| `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results) |
+| `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program |
+
+### How the core tests work
+
+`model/gen_core_vectors.py` builds each program, runs it on the Python ISS, and saves
+the program plus the answer (final registers, final D-BRAM, every MMIO write in order)
+under `tb/vectors/core/<program>/`. `tb_core.v` runs the program on the real core and
+checks all of it. For each program it checks:
+
+- C1 reset: PC is 0, nothing written while in reset
+- C2 the program reaches SYS_EXIT within its cycle limit
+- C3 no memory access outside I-BRAM / D-BRAM / MMIO
+- C4 MMIO writes: same count, same order, same address and data
+- C5 registers x1..x31
+- C6 all 16 KB of D-BRAM
+
+The vectors are committed, so you don't need a RISC-V compiler. With one installed,
+the smoke vectors get rebuilt from the C source every run.
+
+What these tests found in the core (both fixed, see `rtl/core/CHANGES.md`): a D-BRAM load
+right after an MMIO access got the MMIO data, and JALR didn't clear bit 0 of its target.
+
+Mutation check (Step 1): undoing either fix fails the tests; breaking MEM→EX
+forwarding on rs2, forwarding x0, or making `lhu` sign-extend all fail. A one-off
+sweep of 400 random programs × 400 instructions (seed 9) also passed.
+
+Known gaps:
+- DIV/REM give 0 in the core until Step 5. Random/directed leave them out, and `core_smoke`'s
+  expected results come from the ISS with `div_returns_zero = True`.
+- The testbench memory answers in the same cycle, so the load-use stall is never really
+  needed and breaking it isn't caught yet. Step 2 (real BRAM, 1-cycle read) fixes that.
 
 ## Adding a test
 
