@@ -200,14 +200,19 @@ module RISCV_CPU (
         endcase
     end
 
+    // FIX (HFT Step 1): the RISC-V spec says JALR clears bit 0 of its target
+    // (rs1 + imm). The old code used the raw sum, so an odd target left the PC odd and every
+    // later link value (ra) came out 1 too big. Found by tb_core directed/jal_jalr.
+    wire [`PC_WIDTH-1:0] EX_Target = {EX_ALU_Result[`PC_WIDTH-1:1], 1'b0};
+
     // Branch prediction wrong target check
-    wire Wrong_Target = EX_Predict_Taken && (Branch_Taken || EX_Jump) && (EX_ALU_Result != ID_PC);
+    wire Wrong_Target = EX_Predict_Taken && (Branch_Taken || EX_Jump) && (EX_Target != ID_PC);
 
     // PC select mux — cache_stall freezes PC
     wire [`PC_WIDTH-1:0] Next_PC;
     assign Next_PC = (~rst_n) ? 32'h0 :
                      (cache_stall)                                      ? IF_PC        :
-                     ((Branch_Taken || EX_Jump) && (~EX_Predict_Taken || Wrong_Target)) ? EX_ALU_Result :
+                     ((Branch_Taken || EX_Jump) && (~EX_Predict_Taken || Wrong_Target)) ? EX_Target     :
                      (EX_Predict_Taken && ~(Branch_Taken || EX_Jump))  ? EX_PC_Plus_4  :
                      (Predict_Taken)                                    ? BTB_PC        :
                      (IF_ID_w)                                          ? IF_PC + 32'd4 : IF_PC;
@@ -271,7 +276,7 @@ module RISCV_CPU (
         .BTB_PC    (BTB_PC),
         .BTB_Valid (BTB_Valid),
         .EX_PC_Tag (EX_PC[`BTB_PC_WIDTH+1:2]),
-        .Branch_PC (EX_ALU_Result),
+        .Branch_PC (EX_Target),
         .Branch_Taken(Branch_Taken)
     );
 
@@ -306,7 +311,7 @@ module RISCV_CPU (
         .ID_EX_Jump     (EX_Jump),
         .EX_Predict_Taken(EX_Predict_Taken),
         .ID_PC          (ID_PC),
-        .Branch_PC      (EX_ALU_Result),
+        .Branch_PC      (EX_Target),
         .Imm_Type       (Imm_Type),
         .ALU_op         (ID_ALU_op),
         .WB_sel         (ID_WB_sel),
