@@ -1,0 +1,432 @@
+"""
+gen_core_vectors.py - makes the programs that tb/core/tb_core.v runs on the
+Verilog core, and the answers the core must give (from the Python ISS).
+
+    python model/gen_core_vectors.py               # all suites
+    python model/gen_core_vectors.py --n 60 --seed 7
+
+Writes, under tb/vectors/core/:
+    <program>/imem.hex       the program (4096 words, I-BRAM image)
+    <program>/dmem.hex       starting D-BRAM contents (4096 words)
+    <program>/exp_regs.hex   x0..x31 at the end (from the ISS)
+    <program>/exp_dmem.hex   D-BRAM at the end
+    <program>/exp_mmio.txt   every MMIO write in order: "addr size data"
+    directed.lst / random.lst / smoke.lst   which programs each suite runs + cycle limit
+
+Suites:
+    directed  hand-written programs, one per pipeline danger (load-use, forwarding,
+              flushes, x0, byte/half access, MUL, MMIO stall, store->load, loops)
+    random    random programs with a fixed seed, biased so that instructions use the
+              results of the last few instructions (that's where pipelines break)
+    smoke     the C program sw/programs/smoke, compiled. Rebuilt only if a RISC-V
+              compiler is installed; otherwise the copy already in the repo is used.
+
+DIV/DIVU/REM/REMU are left out of directed/random until Step 5 connects the
+divider (the core returns 0 for them until then). The smoke suite does divide, so its expected
+results come from the ISS with div_returns_zero = True. See docs/VERIFICATION.md.
+"""
+import argparse
+import random
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hw_defs as H                                   # noqa: E402
+from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP,   # noqa: E402
+                      r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
+from rv32im_iss import ISS, load_hex_words           # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "tb/vectors/core"
+IWORDS = H.MEM_IMEM_BYTES // 4
+DWORDS = H.MEM_DMEM_BYTES // 4
+MMIO = 30      # x30 holds 0xF000_0000 in every generated program
+MMIO_BASE = H.MMIO_PREFIX << 28
+DBASE = 31     # x31 holds 0x0001_0000 (start of D-BRAM)
+LOOPC = 29     # x29 is the loop counter in random programs
+EXIT_OFF = H.ADDR_SYS + H.SYS_EXIT_OFF - MMIO_BASE     # 0xF0
+ID_OFF = H.ADDR_SYS + H.SYS_ID_OFF - MMIO_BASE         # 0xF4
+STATUS_OFF = H.ADDR_UART + H.UART_STATUS_OFF - MMIO_BASE
+TX_OFF = H.ADDR_UART + H.UART_TX_OFF - MMIO_BASE
+
+NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
+
+
+def prologue():
+    return li(MMIO, MMIO_BASE) + li(DBASE, H.MEM_DMEM_BASE)
+
+
+def epilogue(exit_reg=0):
+    """write exit_reg to SYS_EXIT, then spin (the core keeps fetching; nothing changes)"""
+    return [store("sw", exit_reg, MMIO, EXIT_OFF), jal(0, 0)]
+
+
+# ============================================================================
+# writing one program + its expected results
+# ============================================================================
+def emit(name, prog, dmem=(), div_returns_zero=False, max_steps=200_000):
+    """run prog on the ISS and write the vector folder. Returns the cycle limit."""
+    iss = ISS(prog, dmem)
+    iss.div_returns_zero = div_returns_zero
+    r = iss.run(max_steps)
+    if r.reason != "exit":
+        raise SystemExit(f"{name}: the ISS stopped with '{r.reason}' instead of SYS_EXIT - generator bug")
+    d = OUT / name
+    d.mkdir(parents=True, exist_ok=True)
+    write_hex(d / "imem.hex", prog, IWORDS)
+    write_hex(d / "dmem.hex", dmem, DWORDS)
+    write_hex(d / "exp_regs.hex", r.regs, 32)
+    write_hex(d / "exp_dmem.hex", [int.from_bytes(iss.dmem[4 * i:4 * i + 4], "little") for i in range(DWORDS)],
+              DWORDS)
+    with open(d / "exp_mmio.txt", "w") as f:
+        for addr, value, size in r.mmio_writes:
+            f.write(f"{addr:08x} {size:x} {value:08x}\n")
+    # a 5-stage pipeline needs at most ~4 cycles per instruction even in the worst case here
+    return 10 * r.steps + 200
+
+
+def write_list(suite, entries):
+    with open(OUT / f"{suite}.lst", "w") as f:
+        for name, limit in entries:
+            f.write(f"{name} {limit}\n")
+
+
+# ============================================================================
+# directed programs: each one aims at one way a pipeline goes wrong
+# ============================================================================
+def d_load_use():
+    """a load followed IMMEDIATELY by an instruction that needs the loaded value,
+    for every load type and every way the value can be used"""
+    p = prologue()
+    data = [0x8081_F2F3, 0x1234_5678, 0xFFFF_0000, 0x0000_0040]
+    for name in LOADS:
+        p += [load(name, 5, DBASE, 0), r_op("add", 6, 5, 5)]               # use as rs1+rs2
+        p += [load(name, 7, DBASE, 4), r_op("sub", 8, 0, 7)]               # use as rs2 only
+        p += [load(name, 9, DBASE, 8), store("sw", 9, DBASE, 0x100)]       # use as store data
+        p += [load("lw", 10, DBASE, 12), r_op("add", 10, 10, DBASE),       # use as an address
+              load(name, 11, 10, 0x40 - 0x40)]
+        p += [load(name, 12, DBASE, 0), branch("bne", 12, 0, 8), i_op("addi", 13, 0, 99),  # branch on it
+              i_op("addi", 14, 14, 1)]
+        p += [store("sw", 6, DBASE, 0x104), store("sw", 8, DBASE, 0x108), store("sw", 11, DBASE, 0x10C),
+              store("sw", 13, DBASE, 0x110)]
+    return p + epilogue(14), data
+
+
+def d_forwarding():
+    """chains where each instruction needs the one right before it (EX->EX),
+    two before (MEM->EX) and three before (WB->ID)"""
+    p = prologue() + li(1, 0x0000_0007) + li(2, 0xFFFF_FFF0)
+    p += [r_op("add", 3, 1, 2), r_op("add", 4, 3, 3), r_op("xor", 5, 4, 3)]           # distance 1
+    p += [r_op("sub", 6, 1, 2), NOP, r_op("or", 7, 6, 1)]                              # distance 2
+    p += [r_op("and", 8, 2, 1), NOP, NOP, r_op("sll", 9, 8, 1)]                        # distance 3
+    p += [r_op("add", 10, 1, 1), r_op("add", 10, 10, 1), r_op("add", 10, 10, 10)]      # same rd twice
+    p += [r_op("sub", 11, 10, 9), r_op("mul", 12, 11, 11), r_op("mulh", 13, 12, 2)]
+    p += [i_op("addi", 14, 0, 5), i_op("addi", 14, 0, 6), r_op("add", 15, 14, 14)]     # newest value wins
+    p += [i_op("slli", 16, 15, 3), i_op("srai", 17, 16, 1), i_op("sltiu", 18, 17, 100)]
+    p += [store("sw", 15, DBASE, 0), load("lw", 19, DBASE, 0), r_op("add", 20, 19, 15)]
+    p += [lui(21, 0x80000), i_op("srai", 22, 21, 31), r_op("sltu", 23, 0, 22)]
+    return p + epilogue(23), []
+
+
+def d_branch_flush():
+    """taken branches / jumps must throw away the instructions behind them.
+    Each wrong-path instruction would set a 'poison' register; at the end the
+    poison registers must still be 0 (and the ISS agrees)."""
+    p = prologue() + li(1, 5) + li(2, -3 & 0xFFFFFFFF)
+    for name in BRANCHES:
+        # condition picked so that the branch is taken: beq 1,1  bne 1,2  blt 2,1  bge 1,2  bltu 1,2  bgeu 2,1
+        a, b = {"beq": (1, 1), "bne": (1, 2), "blt": (2, 1), "bge": (1, 2), "bltu": (1, 2), "bgeu": (2, 1)}[name]
+        p += [branch(name, a, b, 12), i_op("addi", 20, 20, 1), i_op("addi", 21, 21, 1), i_op("addi", 3, 3, 1)]
+        # and a compare that must NOT be taken: the next instructions do run
+        a, b = {"beq": (1, 2), "bne": (1, 1), "blt": (1, 2), "bge": (2, 1), "bltu": (2, 1), "bgeu": (1, 2)}[name]
+        p += [branch(name, a, b, 8), i_op("addi", 4, 4, 1), i_op("addi", 5, 5, 1)]
+    p += [jal(6, 12), i_op("addi", 22, 22, 1), i_op("addi", 23, 23, 1), i_op("addi", 7, 6, 0)]
+    # back-to-back taken branches
+    p += [branch("beq", 0, 0, 8), i_op("addi", 24, 24, 1), branch("beq", 0, 0, 8), i_op("addi", 24, 24, 1)]
+    return p + epilogue(3), []
+
+
+def d_jal_jalr():
+    """calls and returns: link register used right away, jalr target with bit 0 set
+    (must be cleared), jalr whose base was just loaded / just computed"""
+    p = prologue()
+    # main: call f1 twice, f1 doubles a0
+    base = len(p)
+    p += [i_op("addi", 10, 0, 3)]                       # 0  a0 = 3
+    p += [jal(1, 4 * 7)]                                # 1  call f1 (at +7 words)
+    p += [jal(1, 4 * 6)]                                # 2  call f1 again
+    p += [r_op("add", 11, 1, 0)]                        # 3  use ra right after return
+    p += [auipc(5, 0), jalr(6, 5, 4 * 3 + 1)]           # 4,5 jump over 1 word, odd target -> cleared
+    p += [i_op("addi", 20, 0, 1)]                       # 6  skipped
+    p += [jal(0, 4 * 3)]                                # 7  skip f1 body
+    # f1 at word base+8: a0 = a0 + a0, return
+    p += [r_op("add", 10, 10, 10), jalr(0, 1, 0)]       # 8,9
+    # load a code address from memory and jump through it
+    after = len(p)
+    target_word = after + 5
+    p += li(7, 4 * target_word)                         # address of the 'landing' word
+    p += [store("sw", 7, DBASE, 0), load("lw", 8, DBASE, 0), jalr(9, 8, 0)]   # load -> jalr (load-use)
+    assert len(p) == target_word
+    p += [i_op("addi", 12, 9, 0)]                       # landing: use link value
+    assert p[base + 1] == jal(1, 4 * 7)
+    return p + epilogue(10), []
+
+
+def d_x0():
+    """x0 is always 0: writes to it are dropped and must never be forwarded"""
+    p = prologue() + li(1, 0x55)
+    p += [i_op("addi", 0, 0, 77), r_op("add", 2, 0, 0)]           # write x0, use x0 next cycle
+    p += [r_op("add", 0, 1, 1), NOP, r_op("add", 3, 0, 1)]        # distance 2
+    p += [load("lw", 0, DBASE, 0), r_op("add", 4, 0, 1)]          # load into x0 then use
+    p += [lui(0, 0x12345), jal(0, 8), i_op("addi", 5, 0, 9), r_op("or", 6, 0, 1)]
+    p += [store("sw", 0, DBASE, 4)]                               # store x0 -> 0
+    return p + epilogue(4), [0xDEADBEEF, 0xCAFEF00D]
+
+
+def d_byte_half():
+    """sb/sh to every byte / half position, then every load type from every position"""
+    p = prologue() + li(1, 0x8899_AABB) + li(2, 0x0000_7F80)
+    for off in range(4):
+        p += [store("sb", 1 if off % 2 else 2, DBASE, 0x10 + off)]
+        p += [i_op("srli", 1, 1, 8)]
+    for off in (0, 2):
+        p += [store("sh", 2, DBASE, 0x20 + off), store("sh", 1, DBASE, 0x24 + off)]
+    rd = 3
+    for name, (_, size) in LOADS.items():
+        for off in range(0, 4, size):
+            p += [load(name, rd, DBASE, 0x40 + off)]
+            p += [store("sw", rd, DBASE, 0x100 + 4 * (rd - 3))]
+            rd = rd + 1 if rd < 28 else 3
+    data = [0] * 16 + [0x80FF_7F01]          # word 0x40: bytes 01 7F FF 80
+    return p + epilogue(0), data
+
+
+def d_mul():
+    """MUL / MULH / MULHSU / MULHU on edge values, with results used right away"""
+    vals = [0, 1, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0x0001_0000, 0xFFFF_0001, 12345]
+    p = prologue()
+    k = 0
+    for a in vals:
+        for b in vals[::3]:
+            p += li(1, a) + li(2, b)
+            for op in ("mul", "mulh", "mulhsu", "mulhu"):
+                p += [r_op(op, 3, 1, 2), store("sw", 3, DBASE, 4 * k)]
+                k += 1
+    p += li(1, 7) + [r_op("mul", 4, 1, 1), r_op("mul", 4, 4, 1), r_op("mul", 4, 4, 4)]   # chain
+    return p + epilogue(4), []
+
+
+def d_mmio():
+    """MMIO reads stall the pipeline for a cycle; check every neighbour of an MMIO access"""
+    p = prologue()
+    p += [load("lw", 1, MMIO, ID_OFF), r_op("add", 2, 1, 1)]                      # read -> use at once
+    p += [load("lw", 3, MMIO, ID_OFF), load("lw", 4, MMIO, STATUS_OFF)]           # two reads back to back
+    p += [load("lw", 5, MMIO, ID_OFF), load("lw", 6, DBASE, 0)]                   # MMIO read -> D-BRAM read
+    p += [load("lw", 7, DBASE, 4), load("lw", 8, MMIO, ID_OFF)]                   # D-BRAM read -> MMIO read
+    p += [store("sw", 1, MMIO, TX_OFF), load("lw", 9, DBASE, 8)]                  # MMIO write -> D-BRAM read
+    p += [store("sb", 2, MMIO, TX_OFF), load("lw", 10, MMIO, ID_OFF)]             # MMIO write -> MMIO read
+    p += [load("lw", 11, MMIO, ID_OFF), store("sw", 11, DBASE, 0x20)]            # MMIO read -> store it
+    p += [load("lw", 12, MMIO, ID_OFF), branch("beq", 12, 1, 8), i_op("addi", 13, 0, 1)]   # branch on it
+    for ch in b"MMIO ok\n":
+        p += [i_op("addi", 14, 0, ch), store("sb", 14, MMIO, TX_OFF)]
+    return p + epilogue(13), [0x1111_1111, 0x2222_2222, 0x3333_3333]
+
+
+def d_store_load():
+    """a store and then a load of the same address right after it (and smaller pieces of it)"""
+    p = prologue() + li(1, 0xA1B2_C3D4)
+    p += [store("sw", 1, DBASE, 0), load("lw", 2, DBASE, 0)]
+    p += [store("sb", 0, DBASE, 1), load("lw", 3, DBASE, 0)]
+    p += [store("sh", 1, DBASE, 2), load("lhu", 4, DBASE, 2), load("lb", 5, DBASE, 3)]
+    p += [store("sw", 1, DBASE, 8), store("sw", 2, DBASE, 8), load("lw", 6, DBASE, 8)]   # last store wins
+    p += [load("lw", 7, DBASE, 0), store("sw", 7, DBASE, 12)]                            # load -> store data
+    return p + epilogue(6), []
+
+
+def d_loop():
+    """a counted loop (backward branch) 50 times, summing; exercises the branch predictor"""
+    p = prologue() + [i_op("addi", 1, 0, 50), i_op("addi", 2, 0, 0)]
+    top = len(p)
+    p += [r_op("add", 2, 2, 1), load("lw", 3, DBASE, 0), r_op("add", 3, 3, 1), store("sw", 3, DBASE, 0),
+          i_op("addi", 1, 1, -1)]
+    p += [branch("bne", 1, 0, 4 * (top - len(p)))]
+    # nested: 6 x 7
+    p += [i_op("addi", 4, 0, 6), i_op("addi", 6, 0, 0)]
+    outer = len(p)
+    p += [i_op("addi", 5, 0, 7)]
+    inner = len(p)
+    p += [i_op("addi", 6, 6, 1), i_op("addi", 5, 5, -1)]
+    p += [branch("bne", 5, 0, 4 * (inner - len(p)))]          # offset from the branch itself
+    p += [i_op("addi", 4, 4, -1)]
+    p += [branch("bne", 4, 0, 4 * (outer - len(p)))]
+    return p + epilogue(6), [1000]
+
+
+DIRECTED = [("load_use", d_load_use), ("forwarding", d_forwarding), ("branch_flush", d_branch_flush),
+            ("jal_jalr", d_jal_jalr), ("x0", d_x0), ("byte_half", d_byte_half), ("mul", d_mul),
+            ("mmio", d_mmio), ("store_load", d_store_load), ("loop", d_loop)]
+
+
+# ============================================================================
+# random programs
+# ============================================================================
+EDGE = [0, 1, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x00008000, 0xFFFF7FFF, 0x0000FFFF]
+
+
+class RandomProgram:
+    """Random straight-line code with forward branches, jumps, a few counted loops
+    and MMIO accesses. Source registers are usually picked from the last few
+    destination registers, so almost every instruction depends on a recent one."""
+
+    def __init__(self, rng, length):
+        self.rng = rng
+        self.length = length
+        self.recent = []
+        self.p = []
+
+    def rd(self, avoid=()):
+        r = self.rng.randint(1, 28)
+        while r in avoid:
+            r = self.rng.randint(1, 28)
+        self.recent = ([r] + self.recent)[:3]
+        return r
+
+    def rs(self):
+        if self.recent and self.rng.random() < 0.6:
+            return self.rng.choice(self.recent)
+        return self.rng.choice([0] + list(range(1, 29)) + [DBASE])
+
+    def simple(self):
+        """one instruction that never changes control flow"""
+        rng, k = self.rng, self.rng.random()
+        a, b = self.rs(), self.rs()          # sources first, so they come from EARLIER instructions
+        if k < 0.30:
+            return [r_op(rng.choice(NO_DIV), self.rd(), a, b)]
+        if k < 0.50:
+            if rng.random() < 0.3:
+                n = rng.choice(list(SHIFT_I))
+                return [i_op(n, self.rd(), a, rng.randint(0, 31))]
+            imm = rng.choice([0, 1, -1, 2047, -2048, rng.randint(-2048, 2047)])
+            return [i_op(rng.choice(list(I_OPS)), self.rd(), a, imm)]
+        if k < 0.55:
+            return [rng.choice([lui, auipc])(self.rd(), rng.randint(0, 0xFFFFF))]
+        if k < 0.75:
+            name = rng.choice(list(LOADS))
+            size = LOADS[name][1]
+            return [load(name, self.rd(), DBASE, rng.randrange(0, 1024, size))]
+        if k < 0.92:
+            name = rng.choice(list(STORES))
+            size = STORES[name][1]
+            return [store(name, a, DBASE, rng.randrange(0, 1024, size))]
+        # MMIO
+        m = rng.random()
+        if m < 0.4:
+            return [load("lw", self.rd(), MMIO, rng.choice([ID_OFF, STATUS_OFF]))]
+        return [store(rng.choice(["sb", "sw"]), a, MMIO, TX_OFF)]
+
+    def block(self):
+        """a control-flow shape followed by ordinary instructions"""
+        rng, k = self.rng, self.rng.random()
+        if k < 0.15:                                   # forward conditional branch over 1..3
+            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            a, b = self.rs(), self.rs()
+            return [branch(rng.choice(list(BRANCHES)), a, b, 4 * (len(skip) + 1))] + skip
+        if k < 0.20:                                   # jal over 1..3
+            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            return [jal(self.rd(), 4 * (len(skip) + 1))] + skip
+        if k < 0.24:                                   # auipc + jalr over 1..3
+            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            t = self.rd()
+            return [auipc(t, 0), jalr(self.rd(), t, 4 * (len(skip) + 2) + rng.choice([0, 1]))] + skip
+        if k < 0.27:                                   # small counted loop
+            body = [x for _ in range(rng.randint(1, 5)) for x in self.simple()]
+            n = rng.randint(2, 6)
+            return ([i_op("addi", LOOPC, 0, n)] + body + [i_op("addi", LOOPC, LOOPC, -1),
+                    branch("bne", LOOPC, 0, -4 * (len(body) + 1))])
+        if k < 0.30:                                   # address computed just before the access
+            t = self.rd()
+            name = rng.choice(list(LOADS) + list(STORES))
+            size = (LOADS.get(name) or STORES.get(name))[1]
+            pre = [i_op("addi", t, DBASE, rng.randrange(256, 768, 4))]
+            off = rng.randrange(-256, 256, size)
+            if name in LOADS:
+                return pre + [load(name, self.rd(), t, off)]
+            return pre + [store(name, self.rs(), t, off)]   # t is in recent[], so often the data too
+        return self.simple()
+
+    def build(self):
+        rng = self.rng
+        p = prologue()
+        for r in range(1, 29):
+            p += li(r, rng.choice(EDGE) if rng.random() < 0.3 else rng.getrandbits(32))
+        body = []
+        while len(body) < self.length:
+            body += self.block()
+        return p + body + epilogue(rng.randint(1, 28))
+
+
+def random_programs(n, seed, length):
+    out = []
+    for i in range(n):
+        rng = random.Random(seed * 100_003 + i)
+        prog = RandomProgram(rng, length).build()
+        dmem = [rng.getrandbits(32) for _ in range(256)]
+        out.append((f"rand_{i:03d}", prog, dmem))
+    return out
+
+
+# ============================================================================
+# smoke: the compiled C program
+# ============================================================================
+def smoke():
+    """returns a list entry for the smoke suite, or None"""
+    d = OUT / "smoke"
+    build = ROOT / "build/smoke"
+    code = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,
+                          capture_output=True, text=True).returncode
+    if code == 0 and (build / "imem.hex").exists():
+        prog = load_hex_words(build / "imem.hex")
+        dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
+        limit = emit("smoke", prog, dmem, div_returns_zero=True, max_steps=5_000_000)
+        print("smoke: rebuilt from sw/programs/smoke")
+        return ("smoke", limit)
+    if (d / "imem.hex").exists():
+        print("smoke: no RISC-V compiler here, using the vectors already in tb/vectors/core/smoke")
+        old = (OUT / "smoke.lst").read_text().split() if (OUT / "smoke.lst").exists() else ["smoke", "2000000"]
+        return ("smoke", int(old[1]))
+    print("smoke: no RISC-V compiler and no saved vectors; smoke suite will be empty")
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--n", type=int, default=40, help="number of random programs")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
+    ap.add_argument("--no-smoke", action="store_true")
+    a = ap.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    entries = []
+    for name, fn in DIRECTED:
+        prog, dmem = fn()
+        entries.append((name, emit(name, prog, dmem)))
+    write_list("directed", entries)
+    print(f"directed: {len(entries)} programs")
+
+    # old random folders from a bigger --n would pile up; clear them first
+    for old in OUT.glob("rand_*"):
+        shutil.rmtree(old)
+    entries = [(name, emit(name, prog, dmem)) for name, prog, dmem in random_programs(a.n, a.seed, a.length)]
+    write_list("random", entries)
+    print(f"random: {len(entries)} programs, seed {a.seed}")
+
+    if not a.no_smoke:
+        s = smoke()
+        write_list("smoke", [s] if s else [])
+
+
+if __name__ == "__main__":
+    main()
