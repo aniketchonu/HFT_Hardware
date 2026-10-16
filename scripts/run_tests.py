@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""
+run_tests.py - run every test in the project with one command.
+
+    python scripts/run_tests.py            # run everything
+    python scripts/run_tests.py uart       # only tests whose name contains "uart"
+    python scripts/run_tests.py --list     # show all tests and what they check
+    python scripts/run_tests.py -v         # also print each test's full output
+    python scripts/run_tests.py --sim xsim      # force Vivado's simulator
+    python scripts/run_tests.py --sim iverilog  # force Icarus Verilog
+    python scripts/run_tests.py --vivado-tcl    # (re)write scripts/create_vivado_project.tcl
+
+Works the same on Windows and Linux. Needs:
+    Python 3.8+                         (everything)
+    Vivado (xvlog/xelab/xsim) OR Icarus (the Verilog testbenches; Vivado is used if found)
+    a RISC-V GCC or clang               (only for tests that compile C; skipped if missing)
+
+Vivado is found on PATH, or in the usual install folders (C:/Xilinx/Vivado/<ver>/bin,
+/tools/Xilinx/..., /opt/Xilinx/...). Set VIVADO_BIN to its bin folder to choose one.
+
+A test PASSES only if: it exits with code 0, its output contains "TEST PASSED",
+and it never prints "TEST FAILED". Logs go to results/logs/<name>.log and a
+summary to results/test_summary.txt.
+
+To add a test: add one entry to TESTS below.
+"""
+import argparse
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+SIM_DIR = ROOT / "build/sim"
+LOG_DIR = ROOT / "results/logs"
+
+# Each test: name, what it checks, and either
+#   "cmd": a command to run, or
+#   "tb": top testbench file + "src": RTL files  (compiled with iverilog, run with vvp)
+# "pre": commands to run first (e.g. make test vectors)
+TESTS = [
+    {"name": "headers",
+     "about": "C and Python constants match rtl/include/*.vh (no stale generated files)",
+     "cmd": [PY, "scripts/gen_headers.py", "--check"]},
+    {"name": "vivado_tcl",
+     "about": "scripts/create_vivado_project.tcl lists every testbench below (rerun --vivado-tcl if not)",
+     "cmd": [PY, "scripts/run_tests.py", "--check-vivado-tcl"]},
+    {"name": "py_msg",
+     "about": "Python message pack/unpack, checksum catches every 1-bit error",
+     "cmd": [PY, "model/tests/test_msg.py"]},
+    {"name": "py_feed_gen",
+     "about": "feed generator: repeatable, never cancels more than rests, classes behave",
+     "cmd": [PY, "model/tests/test_feed_gen.py"]},
+    {"name": "py_iss",
+     "about": "golden RV32IM simulator: spec corner cases, ALU, branches, memory, MMIO, smoke program",
+     "cmd": [PY, "model/tests/test_iss.py"]},
+    {"name": "msg_format",
+     "about": "Verilog msg_format.vh macros agree with Python on 2300 messages",
+     "pre": [[PY, "model/gen_msg_vectors.py"]],
+     "tb": "tb/include/tb_msg_format.v", "src": []},
+    {"name": "uart",
+     "about": "uart_tx/uart_rx: frame shape, 256-byte loopback, back-to-back, 3% clock error, glitch, reset",
+     "tb": "tb/periph/tb_uart_loopback.v", "src": ["rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"]},
+]
+
+
+def find_vivado_bin():
+    """folder with xvlog/xelab/xsim, or None"""
+    if os.environ.get("VIVADO_BIN"):
+        return os.environ["VIVADO_BIN"]
+    exe = shutil.which("xvlog")
+    if exe:
+        return str(Path(exe).parent)
+    patterns = ["C:/Xilinx/Vivado/*/bin", "D:/Xilinx/Vivado/*/bin", "C:/AMDDesignTools/*/Vivado/bin",
+                "C:/Xilinx/*/Vivado/bin", "D:/Xilinx/*/Vivado/bin",          # 2024+ layout
+                "C:/Vivado/*/Vivado/bin", "D:/Vivado/*/Vivado/bin",
+                "/tools/Xilinx/Vivado/*/bin", "/opt/Xilinx/Vivado/*/bin", str(Path.home() / "Xilinx/Vivado/*/bin")]
+    found = sorted(d for pat in patterns for d in glob.glob(pat))
+    return found[-1] if found else None                     # newest version
+
+
+def tool(bin_dir, name):
+    """full path to a Vivado tool (xvlog.bat on Windows)"""
+    for cand in (name + ".bat", name):
+        p = Path(bin_dir) / cand
+        if p.exists():
+            return str(p)
+    return name
+
+
+def run(cmd, timeout=600, cwd=ROOT):
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")   # never run stale cached Python
+    t0 = time.time()
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+        return p.returncode, p.stdout + p.stderr, time.time() - t0
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return 124, out + f"\nTIMEOUT after {timeout}s", time.time() - t0
+    except FileNotFoundError as e:
+        return 127, f"command not found: {e}", time.time() - t0
+
+
+def run_test(t):
+    log = []
+    for pre in t.get("pre", []):
+        code, out, _ = run(pre)
+        log.append(f"$ {' '.join(map(str, pre))}\n{out}")
+        if code != 0:
+            return "FAIL", "\n".join(log), 0.0
+    if "cmd" in t:
+        code, out, dt = run(t["cmd"])
+        log.append(out)
+    elif SIM == "xsim":
+        # Vivado simulator, no project needed: xvlog (compile) -> xelab (elaborate) -> xsim (run)
+        work = ROOT / "build/xsim" / t["name"]
+        work.mkdir(parents=True, exist_ok=True)
+        top = Path(t["tb"]).stem
+        files = [str(ROOT / f) for f in [t["tb"]] + t["src"]]
+        steps = [
+            [tool(VIVADO, "xvlog"), "-i", str(ROOT / "rtl/include")] + files,
+            # -mt off: xelab's multi-threaded compile crashes on some Windows setups
+            [tool(VIVADO, "xelab"), "-mt", "off", "-debug", "off", top, "-s", top + "_sim"],
+            # VECDIR is relative so paths with spaces don't matter: build/xsim/<name> -> SI
+            [tool(VIVADO, "xsim"), top + "_sim", "-R", "-testplusarg", "VECDIR=../../../tb/vectors"],
+        ]
+        code, dt = 0, 0.0
+        for i, st in enumerate(steps):
+            code, out, dt = run(st, cwd=work)
+            log.append(f"$ {' '.join(st)}\n{out}\n[exit code {code}]")
+            # Vivado's .bat wrappers on Windows don't always return a clean exit code,
+            # so a step fails only if it printed an ERROR (or the tool couldn't start).
+            # The test itself still has to print TEST PASSED to count as a pass.
+            started_ok = code not in (124, 127)
+            if not started_ok or "ERROR:" in out:
+                return "FAIL", "\n".join(log), 0.0
+        code = 0
+    else:
+        if not shutil.which("iverilog"):
+            return "SKIP", "no Verilog simulator: install Vivado or Icarus Verilog", 0.0
+        SIM_DIR.mkdir(parents=True, exist_ok=True)
+        vvp = SIM_DIR / f"{t['name']}.vvp"
+        comp = ["iverilog", "-g2001", "-Wall", "-I", "rtl/include", "-o", str(vvp), t["tb"]] + t["src"]
+        code, out, _ = run(comp)
+        log.append(f"$ {' '.join(comp)}\n{out}")
+        if code != 0:
+            return "FAIL", "\n".join(log), 0.0
+        code, out, dt = run(["vvp", "-n", str(vvp), "+VECDIR=tb/vectors"])
+        log.append(out)
+    text = "\n".join(log)
+    if "TEST PASSED" in text and "TEST FAILED" not in text and code == 0:
+        status = "PASS"
+    elif "skipped" in text and "0 passed" in text:
+        status = "SKIP"
+    else:
+        status = "FAIL"
+    return status, text, dt
+
+
+def write_vivado_tcl(check=False):
+    """Make scripts/create_vivado_project.tcl with one simulation set per testbench.
+    check=True: only compare with the file on disk (used by the 'vivado_tcl' test)."""
+    rtl = sorted({f for t in TESTS for f in t.get("src", [])})
+    lines = [
+        "# GENERATED by: python scripts/run_tests.py --vivado-tcl   (do not edit by hand)",
+        "# Creates a Vivado project with one simulation set per testbench.",
+        "# Use: in Vivado's Tcl console:  source <path to SI>/scripts/create_vivado_project.tcl",
+        "#      or from a terminal:       vivado -mode batch -source scripts/create_vivado_project.tcl",
+        "# Then in Flow Navigator: right-click a sim_<name> set -> Make Active -> Run Simulation.",
+        "# Each set runs until the testbench calls $finish; read TEST PASSED / TEST FAILED in the Tcl console.",
+        "",
+        "set root [file normalize [file join [file dirname [info script]] ..]]",
+        "set proj_dir [file join $root vivado hft_sim]",
+        "create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force",
+        "set inc [file join $root rtl include]",
+        "set_property include_dirs [list $inc] [get_filesets sources_1]",
+    ]
+    if rtl:
+        lines.append("add_files -fileset sources_1 [list " + " ".join(f"[file join $root {f}]" for f in rtl) + "]")
+    lines += ["",
+              "# run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI",
+              "set vecdir ../../../../../../tb/vectors", ""]
+    for t in TESTS:
+        if "tb" not in t:
+            continue
+        name, top = "sim_" + t["name"], Path(t["tb"]).stem
+        lines += [
+            f"# {t['name']}: {t['about']}",
+            f"create_fileset -simset {name}",
+            f"add_files -fileset {name} [file join $root {t['tb']}]",
+            f"set_property include_dirs [list $inc] [get_filesets {name}]",
+            f"set_property top {top} [get_filesets {name}]",
+            f"set_property top_lib xil_defaultlib [get_filesets {name}]",
+            f"set_property -name {{xsim.simulate.runtime}} -value {{all}} -objects [get_filesets {name}]",
+            f"set_property -name {{xsim.simulate.xsim.more_options}} -value \"-testplusarg VECDIR=$vecdir\" "
+            f"-objects [get_filesets {name}]",
+            "",
+        ]
+    first = next(("sim_" + t["name"] for t in TESTS if "tb" in t), None)
+    if first:
+        lines.append(f"current_fileset -simset [get_filesets {first}]")
+    lines.append('puts "Project created in $proj_dir. Pick a sim_* set and Run Simulation."')
+    out = ROOT / "scripts/create_vivado_project.tcl"
+    text = "\n".join(lines) + "\n"
+    if check:
+        if out.exists() and out.read_text() == text:
+            print("create_vivado_project.tcl matches the test list")
+            print("TEST PASSED")
+            return 0
+        print("create_vivado_project.tcl is out of date: run python scripts/run_tests.py --vivado-tcl")
+        print("TEST FAILED")
+        return 1
+    out.write_text(text)
+    print(f"wrote {out.relative_to(ROOT)}")
+    return 0
+
+
+SIM = None
+VIVADO = None
+
+
+def main():
+    global SIM, VIVADO
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("filter", nargs="*", help="run only tests whose name contains one of these words")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--sim", choices=["xsim", "iverilog"], help="Verilog simulator (default: Vivado if found)")
+    ap.add_argument("--vivado-tcl", action="store_true", help="write scripts/create_vivado_project.tcl and stop")
+    ap.add_argument("--check-vivado-tcl", action="store_true", help=argparse.SUPPRESS)
+    a = ap.parse_args()
+
+    if a.vivado_tcl or a.check_vivado_tcl:
+        sys.exit(write_vivado_tcl(check=a.check_vivado_tcl))
+    VIVADO = find_vivado_bin()
+    SIM = a.sim or ("xsim" if VIVADO else "iverilog")
+    if SIM == "xsim" and not VIVADO:
+        sys.exit("--sim xsim: Vivado not found; set VIVADO_BIN to its bin folder")
+    print(f"Verilog simulator: {SIM}" + (f" ({VIVADO})" if SIM == "xsim" else ""))
+
+    tests = [t for t in TESTS if not a.filter or any(f in t["name"] for f in a.filter)]
+    if a.list:
+        for t in TESTS:
+            print(f"  {t['name']:<14} {t['about']}")
+        return
+    if not tests:
+        sys.exit(f"no test matches {a.filter}; use --list")
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    results = []
+    for t in tests:
+        print(f"  {t['name']:<14} ... ", end="", flush=True)
+        status, text, dt = run_test(t)
+        (LOG_DIR / f"{t['name']}.log").write_text(text)
+        print(f"{status}  ({dt:.1f}s)")
+        if a.verbose or status == "FAIL":
+            print("    " + "\n    ".join(text.strip().splitlines()[-25:]))
+        results.append((t["name"], status, t["about"]))
+
+    n_fail = sum(s == "FAIL" for _, s, _ in results)
+    n_skip = sum(s == "SKIP" for _, s, _ in results)
+    summary = [f"{n}: {s}  - {about}" for n, s, about in results]
+    summary.append(f"\n{len(results) - n_fail - n_skip} passed, {n_fail} failed, {n_skip} skipped")
+    (ROOT / "results/test_summary.txt").write_text("\n".join(summary) + "\n")
+    print(summary[-1].strip())
+    print("logs: results/logs/   summary: results/test_summary.txt")
+    sys.exit(1 if n_fail else 0)
+
+
+if __name__ == "__main__":
+    main()
