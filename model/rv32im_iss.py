@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""
+rv32im_iss.py - a simple RV32IM instruction-set simulator (golden model).
+
+It runs a program one instruction at a time with no pipeline, so it says what
+the answer SHOULD be. The Verilog core is checked against it: same program,
+same final registers, same memory, same UART output, same MMIO writes.
+
+Memory map follows rtl/include/mmio_map.vh (through model/hw_defs.py):
+    I-BRAM  0x0000_0000  instructions only (a data load/store there is an error,
+                         because in hardware the data port can't reach I-BRAM)
+    D-BRAM  0x0001_0000  data
+    MMIO    0xFxxx_xxxx  devices: UART TX prints, SYS_EXIT stops the program,
+                         CYCLE reads the instruction count, everything else is logged
+
+Use from Python:
+    iss = ISS.from_hex("build/smoke/imem.hex", "build/smoke/dmem.hex")
+    result = iss.run(max_steps=100_000)
+    print(result.exit_code, result.uart)
+
+Or from the command line:
+    python model/rv32im_iss.py build/smoke/imem.hex build/smoke/dmem.hex
+"""
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hw_defs as H  # noqa: E402
+
+MASK32 = 0xFFFF_FFFF
+REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
+             "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"]
+
+
+class SimError(Exception):
+    pass
+
+
+def sx(value, bits):
+    """sign-extend the low `bits` of value to a Python int"""
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def s32(v):
+    return sx(v, 32)
+
+
+def load_hex_words(path):
+    words = []
+    for line in Path(path).read_text().split():
+        line = line.strip()
+        if line and not line.startswith("//") and not line.startswith("@"):
+            words.append(int(line, 16))
+    return words
+
+
+# ---- M extension, exactly as the RISC-V spec defines the corner cases ----
+def mul_ops(f3, a, b):
+    sa, sb = s32(a), s32(b)
+    if f3 == 0:                                  # MUL
+        return (sa * sb) & MASK32
+    if f3 == 1:                                  # MULH   signed x signed, high half
+        return ((sa * sb) >> 32) & MASK32
+    if f3 == 2:                                  # MULHSU signed x unsigned
+        return ((sa * b) >> 32) & MASK32
+    if f3 == 3:                                  # MULHU  unsigned x unsigned
+        return ((a * b) >> 32) & MASK32
+    if f3 == 4:                                  # DIV
+        if b == 0:
+            return MASK32                        # -1
+        if sa == -(1 << 31) and sb == -1:
+            return a                             # overflow: result is the dividend
+        q = abs(sa) // abs(sb)
+        return (q if (sa < 0) == (sb < 0) else -q) & MASK32
+    if f3 == 5:                                  # DIVU
+        return MASK32 if b == 0 else a // b
+    if f3 == 6:                                  # REM
+        if b == 0:
+            return a
+        if sa == -(1 << 31) and sb == -1:
+            return 0
+        r = abs(sa) % abs(sb)
+        return (-r if sa < 0 else r) & MASK32
+    if f3 == 7:                                  # REMU
+        return a if b == 0 else a % b
+    raise SimError("bad M funct3")
+
+
+@dataclass
+class RunResult:
+    exit_code: int = None          # value written to SYS_EXIT (None if it never exited)
+    reason: str = ""               # "exit", "ecall", "ebreak", "max_steps"
+    steps: int = 0
+    uart: str = ""
+    mmio_writes: list = field(default_factory=list)   # (addr, value, size)
+    regs: list = field(default_factory=list)
+
+
+class ISS:
+    def __init__(self, imem_words, dmem_words=(), imem_bytes=H.MEM_IMEM_BYTES, dmem_bytes=H.MEM_DMEM_BYTES):
+        if len(imem_words) * 4 > imem_bytes:
+            raise SimError(f"program is {len(imem_words) * 4} bytes, I-BRAM holds {imem_bytes}")
+        if len(dmem_words) * 4 > dmem_bytes:
+            raise SimError(f"data is {len(dmem_words) * 4} bytes, D-BRAM holds {dmem_bytes}")
+        self.imem = list(imem_words) + [0] * (imem_bytes // 4 - len(imem_words))
+        self.dmem = bytearray(dmem_bytes)
+        for i, w in enumerate(dmem_words):
+            self.dmem[4 * i:4 * i + 4] = (w & MASK32).to_bytes(4, "little")
+        self.x = [0] * 32
+        self.pc = H.MEM_IMEM_BASE
+        self.csr = {}
+        self.instret = 0
+        self.result = RunResult()
+        self.mmio_read_hook = None     # optional fn(addr) -> value, for device tests
+
+    @classmethod
+    def from_hex(cls, imem_hex, dmem_hex=None):
+        return cls(load_hex_words(imem_hex), load_hex_words(dmem_hex) if dmem_hex else ())
+
+    # ---------- memory ----------
+    def _dmem_index(self, addr, size):
+        if addr % size:
+            raise SimError(f"misaligned {size}-byte access at 0x{addr:08X} (pc=0x{self.pc:08X})")
+        off = addr - H.MEM_DMEM_BASE
+        if 0 <= off and off + size <= len(self.dmem):
+            return off
+        if H.MEM_IMEM_BASE <= addr < H.MEM_IMEM_BASE + len(self.imem) * 4:
+            raise SimError(f"data access to I-BRAM at 0x{addr:08X} (pc=0x{self.pc:08X}); "
+                           "rodata/data must be linked into D-BRAM")
+        raise SimError(f"access outside memory at 0x{addr:08X} (pc=0x{self.pc:08X})")
+
+    def load(self, addr, size, signed):
+        if (addr >> 28) == H.MMIO_PREFIX:
+            return self._mmio_read(addr)
+        off = self._dmem_index(addr, size)
+        v = int.from_bytes(self.dmem[off:off + size], "little")
+        return sx(v, 8 * size) & MASK32 if signed else v
+
+    def store(self, addr, value, size):
+        if (addr >> 28) == H.MMIO_PREFIX:
+            return self._mmio_write(addr, value, size)
+        off = self._dmem_index(addr, size)
+        self.dmem[off:off + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
+
+    def _mmio_read(self, addr):
+        if addr == H.ADDR_UART + H.UART_STATUS_OFF:
+            return 0                                   # never busy in the model
+        if addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:
+            return self.instret & MASK32
+        if addr == H.ADDR_SYS + H.SYS_ID_OFF:
+            return H.SYS_ID_VALUE
+        if self.mmio_read_hook:
+            return self.mmio_read_hook(addr) & MASK32
+        return 0
+
+    def _mmio_write(self, addr, value, size):
+        value &= MASK32
+        self.result.mmio_writes.append((addr, value, size))
+        if addr == H.ADDR_UART + H.UART_TX_OFF:
+            self.result.uart += chr(value & 0xFF)
+        elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
+            self.result.exit_code = value
+            self.result.reason = "exit"
+
+    # ---------- execution ----------
+    def wr(self, rd, v):
+        if rd:
+            self.x[rd] = v & MASK32
+
+    def step(self):
+        pc = self.pc
+        if pc % 4 or not (0 <= pc < len(self.imem) * 4):
+            raise SimError(f"bad pc 0x{pc:08X}")
+        ins = self.imem[pc // 4]
+        op = ins & 0x7F
+        rd = (ins >> 7) & 0x1F
+        f3 = (ins >> 12) & 7
+        rs1 = (ins >> 15) & 0x1F
+        rs2 = (ins >> 20) & 0x1F
+        f7 = ins >> 25
+        a, b = self.x[rs1], self.x[rs2]
+        imm_i = sx(ins >> 20, 12)
+        imm_s = sx(((ins >> 25) << 5) | ((ins >> 7) & 0x1F), 12)
+        imm_b = sx((((ins >> 31) & 1) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5)
+                   | (((ins >> 8) & 0xF) << 1), 13)
+        imm_u = ins & 0xFFFFF000
+        imm_j = sx((((ins >> 31) & 1) << 20) | (((ins >> 12) & 0xFF) << 12) | (((ins >> 20) & 1) << 11)
+                   | (((ins >> 21) & 0x3FF) << 1), 21)
+        next_pc = (pc + 4) & MASK32
+
+        if op == 0x37:                                     # LUI
+            self.wr(rd, imm_u)
+        elif op == 0x17:                                   # AUIPC
+            self.wr(rd, pc + imm_u)
+        elif op == 0x6F:                                   # JAL
+            self.wr(rd, pc + 4)
+            next_pc = (pc + imm_j) & MASK32
+        elif op == 0x67 and f3 == 0:                       # JALR
+            next_pc = (a + imm_i) & ~1 & MASK32
+            self.wr(rd, pc + 4)
+        elif op == 0x63:                                   # branches
+            taken = {0: a == b, 1: a != b, 4: s32(a) < s32(b), 5: s32(a) >= s32(b),
+                     6: a < b, 7: a >= b}.get(f3)
+            if taken is None:
+                raise SimError(f"illegal branch at 0x{pc:08X}")
+            if taken:
+                next_pc = (pc + imm_b) & MASK32
+        elif op == 0x03:                                   # loads
+            size, signed = {0: (1, True), 1: (2, True), 2: (4, False), 4: (1, False), 5: (2, False)}.get(f3, (0, 0))
+            if not size:
+                raise SimError(f"illegal load at 0x{pc:08X}")
+            self.wr(rd, self.load((a + imm_i) & MASK32, size, signed))
+        elif op == 0x23:                                   # stores
+            size = {0: 1, 1: 2, 2: 4}.get(f3)
+            if not size:
+                raise SimError(f"illegal store at 0x{pc:08X}")
+            self.store((a + imm_s) & MASK32, b, size)
+        elif op == 0x13:                                   # OP-IMM
+            sh = rs2
+            if f3 == 0:
+                v = a + imm_i
+            elif f3 == 2:
+                v = int(s32(a) < imm_i)
+            elif f3 == 3:
+                v = int(a < (imm_i & MASK32))
+            elif f3 == 4:
+                v = a ^ (imm_i & MASK32)
+            elif f3 == 6:
+                v = a | (imm_i & MASK32)
+            elif f3 == 7:
+                v = a & (imm_i & MASK32)
+            elif f3 == 1 and f7 == 0:
+                v = a << sh
+            elif f3 == 5 and f7 == 0:
+                v = a >> sh
+            elif f3 == 5 and f7 == 0x20:
+                v = s32(a) >> sh
+            else:
+                raise SimError(f"illegal OP-IMM at 0x{pc:08X}")
+            self.wr(rd, v)
+        elif op == 0x33:                                   # OP and M
+            if f7 == 1:
+                v = mul_ops(f3, a, b)
+            elif f7 in (0, 0x20):
+                sh = b & 31
+                v = {(0, 0): a + b, (0, 0x20): a - b, (1, 0): a << sh, (2, 0): int(s32(a) < s32(b)),
+                     (3, 0): int(a < b), (4, 0): a ^ b, (5, 0): a >> sh, (5, 0x20): s32(a) >> sh,
+                     (6, 0): a | b, (7, 0): a & b}.get((f3, f7))
+                if v is None:
+                    raise SimError(f"illegal OP at 0x{pc:08X}")
+            else:
+                raise SimError(f"illegal OP at 0x{pc:08X}")
+            self.wr(rd, v)
+        elif op == 0x0F:                                   # FENCE: nothing to do here
+            pass
+        elif op == 0x73:                                   # SYSTEM
+            if ins == 0x00000073:
+                self.result.reason = "ecall"
+            elif ins == 0x00100073:
+                self.result.reason = "ebreak"
+            elif f3 in (1, 2, 3, 5, 6, 7):                 # CSRRW/S/C (+I)
+                csr = ins >> 20
+                old = self._csr_read(csr)
+                src = rs1 if f3 >= 5 else a
+                if f3 in (1, 5):
+                    new = src
+                elif f3 in (2, 6):
+                    new = old | src
+                else:
+                    new = old & ~src
+                if not (f3 in (2, 3, 6, 7) and rs1 == 0):
+                    self.csr[csr] = new & MASK32
+                self.wr(rd, old)
+            else:
+                raise SimError(f"illegal SYSTEM at 0x{pc:08X}")
+        else:
+            raise SimError(f"illegal instruction 0x{ins:08X} at 0x{pc:08X}")
+
+        self.pc = next_pc
+        self.instret += 1
+
+    def _csr_read(self, csr):
+        if csr in (0xC00, 0xB00):          # cycle / mcycle (the model counts instructions)
+            return self.instret & MASK32
+        if csr in (0xC02, 0xB02):          # instret / minstret
+            return self.instret & MASK32
+        return self.csr.get(csr, 0)
+
+    def run(self, max_steps=1_000_000):
+        while self.result.steps < max_steps:
+            self.step()
+            self.result.steps += 1
+            if self.result.reason:
+                break
+        else:
+            self.result.reason = "max_steps"
+        self.result.regs = list(self.x)
+        return self.result
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(1)
+    iss = ISS.from_hex(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
+    r = iss.run()
+    print(r.uart, end="" if r.uart.endswith("\n") else "\n")
+    print(f"[iss] stopped: {r.reason}, exit_code={r.exit_code}, instructions={r.steps}")
+    for i in range(0, 32, 4):
+        print("  " + "  ".join(f"{REG_NAMES[j]:>4}={r.regs[j]:08X}" for j in range(i, i + 4)))
+
+
+if __name__ == "__main__":
+    main()
