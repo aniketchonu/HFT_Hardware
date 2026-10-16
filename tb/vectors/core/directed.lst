@@ -1,0 +1,10 @@
+load_use 1050
+forwarding 570
+branch_flush 630
+jal_jalr 420
+x0 380
+byte_half 670
+mul 3180
+mmio 570
+store_load 390
+loop 4730
