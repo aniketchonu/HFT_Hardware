@@ -1,4 +1,5 @@
 // UART receiver, 8N1. 'got' pulses 1 clk when 'data' holds a new byte.
+`timescale 1ns/1ps
 module uart_rx #(parameter CLKS_PER_BIT = 868)
 (
     input  wire       clk,
