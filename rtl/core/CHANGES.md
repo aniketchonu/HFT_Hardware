@@ -97,13 +97,48 @@ load-use stall → hold, otherwise PC + 4.
    combinational `always`, so synthesis would have built a latch. Found by Verilator lint.
    Fix: default value at the top of the block.
 
+## Step 4: hazard unit removed, timing is now an exact formula
+
+The hazard unit only did one thing: hold IF/ID for a cycle when the instruction in ID
+needed the result of a load in EX (load-use stall). Since Step 2 the data BRAM is read
+one stage early, so the loaded value is ready at the start of MEM and the normal MEM->EX
+forwarding path delivers it to the next instruction in time. The stall just wasted a
+cycle. Removed:
+
+| Removed | Notes |
+|---|---|
+| `Hazard_Unit.v` | whole module |
+| `IF_ID_w`, `ID_EX_Flush_0` wires | IF/ID now only holds during a freeze (`IF_ID_w = !freeze`) |
+| `ID_EX_Stall` input of `ID_EX` | bubbles now come only from taken branches/jumps |
+| load-use case in `Next_PC` | `Next_PC` = reset ? 0 : freeze ? PC : taken ? target : PC + 4 |
+
+**No new timing path.** The path load data → `MEM_Data` → forwarding mux → ALU was
+always there in the hardware (the mux just never selected it right after a load), and
+static timing analysis checks every path whatever the mux select is. So removing the
+stall doesn't make the critical path any longer.
+
+**Cycle counts after this step** (fewer is better):
+
+| Program | Step 3 | Step 4 | Saved |
+|---|---|---|---|
+| directed/load_use | 123 | 98 | 20% |
+| directed/byte_half | 63 | 50 | 21% |
+| directed/loop | 686 | 636 | 7% |
+| smoke (C) | 22,820 | 22,088 | 3% |
+| 40 random programs | 17,388 | 17,066 | 2% |
+
+**The core's timing is now a formula.** For any program:
+
+    cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads) + 3
+
+measured from reset to the cycle the SYS_EXIT store is in MEM. `model/gen_core_vectors.py`
+computes it from the ISS (which now counts taken branches/jumps and MMIO reads) and
+`tb_core.v` checks it exactly for every program (check C8). It held for all 53 programs.
+Step 5 adds a fixed cost per divide.
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
 - DIV/DIVU/REM/REMU return 0 (divider not connected). Random/directed tests leave
   them out; `core_smoke` expects 0 from them (ISS switch `div_returns_zero`). Step 5.
-- **The load-use stall is not needed any more.** The data BRAM is read one stage
-  early, so load data is ready at the start of MEM and the normal MEM->EX forwarding
-  delivers it in time. We checked: with the load-use stall switched off completely,
-  every core test (including the freeze test) still passes, and `directed/load_use`
-  goes from 123 to 98 cycles. Removing it (and checking that 50 MHz timing still
-  holds) is part of Step 4.
+- 50 MHz timing is not checked yet (Step 10). The longest paths are expected to be
+  the multipliers and the load-data → forward → ALU → BRAM address path.

@@ -86,6 +86,10 @@ checks all of it. For each program it checks:
 - C5 registers x1..x31
 - C6 all 16 KB of D-BRAM
 - C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
+- C8 (without random freezes) the program takes **exactly** the number of cycles the timing
+  model predicts: instructions + 2 per taken branch/jump + 1 per MMIO read + 3. The Python
+  side writes the number to `exp_cycles.txt`. One stray stall cycle anywhere fails the test,
+  so this is what backs up the claim that the core's timing is fixed and predictable.
 
 The vectors are committed, so no RISC-V compiler is needed. Running the tests never
 changes them. To recompile the smoke program and remake its answers, run
@@ -119,6 +123,9 @@ Mutation check (Step 3), each one fails at least one test:
 | a jump doesn't flush IF/ID | every core test |
 | a jump doesn't redirect the PC | every core test |
 
+Mutation check (Step 4): putting the load-use stall back makes C8 fail in core_directed,
+core_random and core_smoke (the results are still right, but the cycle counts are not).
+
 Known gaps:
 - DIV/REM give 0 in the core until Step 5. Random/directed leave them out, and `core_smoke`'s
   expected results come from the ISS with `div_returns_zero = True`.
@@ -128,9 +135,6 @@ Known gaps:
   don't use them.
 - Illegal instructions are nops in the core (no traps); the ISS raises an error. Tests only
   use legal instructions.
-- Breaking the load-use stall is not caught, because the stall isn't needed any more:
-  with the data BRAM read one stage early, forwarding alone delivers load data in time.
-  We switched the stall off completely and every core test still passed. Step 4 removes it.
 - Simulation says nothing about how Vivado maps `imem_bram` / `dmem_bram`. When the
   top level is synthesized (Step 10), check the utilization report shows them as block
   RAM (RAMB36), not LUTs.
