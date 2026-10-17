@@ -81,7 +81,6 @@ module tb_core;
         .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
         .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
         .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
-        .csr_bloom_reject(1'b0), .csr_aes_op(1'b0), .csr_bloom_insert(1'b0), .csr_fuzzy_op(1'b0),
         .ext_freeze(ext_freeze), .freeze(freeze));
 
     imem_bram #(.WORDS(IWORDS), .AW(12)) u_imem (.clk(clk), .raddr(imem_raddr), .rdata(imem_rdata));

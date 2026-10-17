@@ -8,3 +8,5 @@ mul 3180
 mmio 570
 store_load 390
 loop 4730
+branch_next 490
+csr 570

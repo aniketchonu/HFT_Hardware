@@ -44,10 +44,8 @@ LOG_DIR = ROOT / "results/logs"
 #         optional "inc": extra include folders, "plusargs": extra +ARG=value for the run
 # "pre": commands to run first (e.g. make test vectors)
 
-# the processor: every file in rtl/core and rtl/fpu (the FPU goes away in Step 3)
-# plus the two block-RAM memories it runs from
-CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/")
-                  for d in ("rtl/core", "rtl/fpu") for p in (ROOT / d).glob("*.v")) \
+# the processor: every file in rtl/core, plus the two block-RAM memories it runs from
+CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "rtl/core").glob("*.v")) \
     + ["rtl/mem/imem_bram.v", "rtl/mem/dmem_bram.v"]
 CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
 
@@ -81,7 +79,7 @@ TESTS = [
      "about": "data BRAM: 1-cycle read, all byte strobes, same-edge write+read sees new data, 20000 random cycles",
      "tb": "tb/mem/tb_dmem_bram.v", "src": ["rtl/mem/dmem_bram.v"]},
     {"name": "core_directed",
-     "about": "core vs ISS: 10 hand-written hazard programs (load-use, forwarding, flush, x0, MMIO stall...)",
+     "about": "core vs ISS: 12 hand-written programs (load-use, forwarding, flush, branch to next, x0, MMIO, CSR...)",
      "pre": [CORE_VECTORS],
      "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=directed"]},
     {"name": "core_random",
@@ -93,7 +91,7 @@ TESTS = [
      "pre": [CORE_VECTORS],
      "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=smoke"]},
     {"name": "core_freeze",
-     "about": "core vs ISS: all 50 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change",
+     "about": "core vs ISS: all 52 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change",
      "pre": [CORE_VECTORS],
      "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"],
      "plusargs": ["SUITE=all", "FREEZE=30", "SEED=7"]},

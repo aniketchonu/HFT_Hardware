@@ -17,7 +17,9 @@ Suites:
     directed  hand-written programs, one per pipeline danger (load-use, forwarding,
               flushes, x0, byte/half access, MUL, MMIO stall, store->load, loops)
     random    random programs with a fixed seed, biased so that instructions use the
-              results of the last few instructions (that's where pipelines break)
+              results of the last few instructions (that's where pipelines break).
+              Includes CSR instructions on mstatus/mtvec/mepc/mcause and branches /
+              jumps to the very next instruction.
     smoke     the C program sw/programs/smoke, compiled. The saved copy is used;
               --rebuild-smoke recompiles it (needs a RISC-V compiler).
     all       directed + random together (the freeze test runs this one)
@@ -35,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                   # noqa: E402
-from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP,   # noqa: E402
+from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP, I,   # noqa: E402
                       r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
 from rv32im_iss import ISS, load_hex_words           # noqa: E402
 
@@ -265,9 +267,55 @@ def d_loop():
     return p + epilogue(6), [1000]
 
 
+CSR_RW = [0x300, 0x305, 0x341, 0x342]           # mstatus, mtvec, mepc, mcause
+CSR_CYCLE, CSR_INSTRET = 0xC00, 0xC02
+
+
+def csr(addr, f3, rd, rs1_or_zimm):
+    """CSRRW=1 CSRRS=2 CSRRC=3, +4 for the immediate (zimm) forms"""
+    return I(addr, rs1_or_zimm, f3, rd, 0x73)
+
+
+def d_branch_next():
+    """taken branches / jumps whose target is the very next instruction: that
+    instruction must run exactly once (the old flush logic ran it twice)"""
+    p = prologue() + [i_op("addi", 1, 0, 0)]
+    for name in BRANCHES:
+        a, b = {"beq": (0, 0), "bne": (0, 31), "blt": (0, 31), "bge": (31, 0), "bltu": (0, 31), "bgeu": (31, 0)}[name]
+        p += [branch(name, a, b, 4), i_op("addi", 1, 1, 1)]          # taken, target = next
+    p += [jal(2, 4), i_op("addi", 1, 1, 10)]                           # jal to next
+    p += [auipc(3, 0), jalr(4, 3, 8), i_op("addi", 1, 1, 100)]         # jalr to next
+    p += [auipc(5, 0), jalr(6, 5, 9), i_op("addi", 1, 1, 100)]         # odd target, still next
+    p += [branch("beq", 1, 1, 4), branch("beq", 1, 1, 4), i_op("addi", 1, 1, 1000)]   # two in a row
+    return p + epilogue(1), []
+
+
+def d_csr():
+    """CSRRW/RS/RC and the immediate forms on the 4 plain CSRs, with values that
+    were just computed or loaded, and CSR results used right away"""
+    MSTATUS, MTVEC, MEPC, MCAUSE = CSR_RW
+    p = prologue() + li(1, 0x12345678) + li(5, 0x0000F0F0)
+    p += [csr(MSTATUS, 1, 2, 1)]                      # csrrw  x2 = 0, mstatus = x1
+    p += [csr(MSTATUS, 2, 3, 0)]                      # csrrs  x3 = mstatus, no write (rs1 = x0)
+    p += [csr(MSTATUS, 3, 4, 5)]                      # csrrc  clear bits of x5
+    p += [csr(MSTATUS, 2, 6, 0), r_op("add", 7, 6, 6)]   # read, use at once
+    p += [csr(MTVEC, 5, 8, 21)]                       # csrrwi mtvec = 21
+    p += [csr(MTVEC, 6, 9, 10)]                       # csrrsi |= 10
+    p += [csr(MTVEC, 7, 10, 1)]                       # csrrci &= ~1
+    p += [csr(MTVEC, 2, 11, 0)]
+    p += [i_op("addi", 12, 0, 77), csr(MEPC, 1, 0, 12), csr(MEPC, 2, 13, 0)]   # forward into the write
+    p += [load("lw", 14, DBASE, 0), csr(MCAUSE, 1, 0, 14), csr(MCAUSE, 2, 15, 0)]  # load -> CSR write
+    p += [csr(MCAUSE, 1, 16, 0), csr(MCAUSE, 2, 17, 0)]   # write 0 from x0
+    p += [csr(CSR_CYCLE, 2, 18, 0), csr(CSR_INSTRET, 2, 18, 0), i_op("addi", 18, 0, 0)]  # counters read (value not compared)
+    for k, c in enumerate(CSR_RW):
+        p += [csr(c, 2, 19, 0), store("sw", 19, DBASE, 0x40 + 4 * k)]
+    return p + epilogue(7), [0xDEAD_0001]
+
+
 DIRECTED = [("load_use", d_load_use), ("forwarding", d_forwarding), ("branch_flush", d_branch_flush),
             ("jal_jalr", d_jal_jalr), ("x0", d_x0), ("byte_half", d_byte_half), ("mul", d_mul),
-            ("mmio", d_mmio), ("store_load", d_store_load), ("loop", d_loop)]
+            ("mmio", d_mmio), ("store_load", d_store_load), ("loop", d_loop),
+            ("branch_next", d_branch_next), ("csr", d_csr)]
 
 
 # ============================================================================
@@ -317,10 +365,14 @@ class RandomProgram:
             name = rng.choice(list(LOADS))
             size = LOADS[name][1]
             return [load(name, self.rd(), DBASE, rng.randrange(0, 1024, size))]
-        if k < 0.92:
+        if k < 0.90:
             name = rng.choice(list(STORES))
             size = STORES[name][1]
             return [store(name, a, DBASE, rng.randrange(0, 1024, size))]
+        if k < 0.93:                                    # CSR on one of the 4 plain registers
+            f3 = rng.choice([1, 2, 3, 5, 6, 7])         # RW, RS, RC and the immediate forms
+            src = rng.randint(0, 31) if f3 >= 5 else a  # zimm or a register
+            return [csr(rng.choice(CSR_RW), f3, self.rd(), src)]
         # MMIO
         m = rng.random()
         if m < 0.4:
@@ -331,14 +383,14 @@ class RandomProgram:
         """a control-flow shape followed by ordinary instructions"""
         rng, k = self.rng, self.rng.random()
         if k < 0.15:                                   # forward conditional branch over 1..3
-            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            skip = [x for _ in range(rng.randint(0, 3)) for x in self.simple()]
             a, b = self.rs(), self.rs()
             return [branch(rng.choice(list(BRANCHES)), a, b, 4 * (len(skip) + 1))] + skip
         if k < 0.20:                                   # jal over 1..3
-            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            skip = [x for _ in range(rng.randint(0, 3)) for x in self.simple()]
             return [jal(self.rd(), 4 * (len(skip) + 1))] + skip
         if k < 0.24:                                   # auipc + jalr over 1..3
-            skip = [x for _ in range(rng.randint(1, 3)) for x in self.simple()]
+            skip = [x for _ in range(rng.randint(0, 3)) for x in self.simple()]
             t = self.rd()
             return [auipc(t, 0), jalr(self.rd(), t, 4 * (len(skip) + 2) + rng.choice([0, 1]))] + skip
         if k < 0.27:                                   # small counted loop

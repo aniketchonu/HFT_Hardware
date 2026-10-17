@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BHT.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/BTB.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/Hazard_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/fpu/fpu_addsub.v] [file join $root rtl/fpu/fpu_cmp.v] [file join $root rtl/fpu/fpu_cvt.v] [file join $root rtl/fpu/fpu_div.v] [file join $root rtl/fpu/fpu_mul.v] [file join $root rtl/fpu/fpu_sqrt.v] [file join $root rtl/fpu/fpu_top.v] [file join $root rtl/fpu/fregfile.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/Hazard_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -51,7 +51,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_dmem_bram]
 
-# core_directed: core vs ISS: 10 hand-written hazard programs (load-use, forwarding, flush, x0, MMIO stall...)
+# core_directed: core vs ISS: 12 hand-written programs (load-use, forwarding, flush, branch to next, x0, MMIO, CSR...)
 create_fileset -simset sim_core_directed
 add_files -fileset sim_core_directed [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_directed]
@@ -78,7 +78,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=smoke" -objects [get_filesets sim_core_smoke]
 
-# core_freeze: core vs ISS: all 50 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
+# core_freeze: core vs ISS: all 52 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
 create_fileset -simset sim_core_freeze
 add_files -fileset sim_core_freeze [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_freeze]
