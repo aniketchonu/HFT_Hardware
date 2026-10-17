@@ -56,6 +56,21 @@ TX_OFF = H.ADDR_UART + H.UART_TX_OFF - MMIO_BASE
 
 NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 
+# ---- the core's timing model (Step 4) ----
+# With no caches, no branch prediction and no load-use stall, the core's cycle count is
+# fully decided by the instruction stream:
+#   cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads) + PIPE_FILL
+# measured from reset release to the cycle the SYS_EXIT store is in MEM.
+# tb_core.v checks this exactly for every program (check C8).
+PIPE_FILL = 3
+TAKEN_PENALTY = 2
+MMIO_READ_PENALTY = 1
+
+
+def core_cycles(r):
+    """exact cycle count the core must take for an ISS RunResult"""
+    return r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + PIPE_FILL
+
 
 def prologue():
     return li(MMIO, MMIO_BASE) + li(DBASE, H.MEM_DMEM_BASE)
@@ -86,8 +101,16 @@ def emit(name, prog, dmem=(), div_returns_zero=False, max_steps=200_000):
     with open(d / "exp_mmio.txt", "w") as f:
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
+    write_cycles(d, r)
     # a 5-stage pipeline needs at most ~4 cycles per instruction even in the worst case here
     return 10 * r.steps + 200
+
+
+def write_cycles(d, r):
+    with open(d / "exp_cycles.txt", "w") as f:
+        f.write(f"{core_cycles(r)}\n")
+        f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
+                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {PIPE_FILL} pipeline fill\n")
 
 
 def write_list(suite, entries):
@@ -440,6 +463,11 @@ def smoke(rebuild):
     have = (OUT / "smoke" / "imem.hex").exists() and (OUT / "smoke.lst").exists()
     if have and not rebuild:
         print("smoke: using the saved vectors in tb/vectors/core/smoke (--rebuild-smoke to remake)")
+        if not (OUT / "smoke" / "exp_cycles.txt").exists():      # added in Step 4: make it from the saved program
+            iss = ISS(load_hex_words(OUT / "smoke" / "imem.hex"), load_hex_words(OUT / "smoke" / "dmem.hex"))
+            iss.div_returns_zero = True
+            write_cycles(OUT / "smoke", iss.run(5_000_000))
+            print("smoke: added exp_cycles.txt")
         return
     build = ROOT / "build/smoke"
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,

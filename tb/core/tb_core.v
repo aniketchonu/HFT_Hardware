@@ -34,6 +34,9 @@
 //   C5 registers x1..x31 match
 //   C6 D-BRAM matches word for word
 //   C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
+//   C8 (only without +FREEZE) the program takes EXACTLY the number of cycles the
+//      timing model predicts (exp_cycles.txt): instructions + 2 per taken branch
+//      or jump + 1 per MMIO read + 3. Any extra stall or missing cycle fails this.
 //
 // Plusargs: +VECDIR=<folder with core/>   +SUITE=<name>  (reads core/<name>.lst)
 //           +FREEZE=<0..90>  percent of cycles that start a random freeze (default 0)
@@ -164,7 +167,7 @@ module tb_core;
     // ---------------- per-program checking ----------------
     reg [8*512-1:0] vec_dir, suite, fname;
     reg [8*64-1:0]  name_in;
-    integer lst, efd, n, max_cycles, cyc, i, k, n_prog, n_exp;
+    integer lst, efd, n, max_cycles, cyc, i, k, n_prog, n_exp, exp_cyc;
     reg [31:0] e_addr, e_size, e_data, mask, got;
 
     task run_program;
@@ -241,6 +244,22 @@ module tb_core;
                     if (k <= 4) $display("  dmem[%h] = %h, want %h", DBASE + 4 * i, u_dmem.mem[i], exp_dmem[i]);
                 end
             if (k != 0) fail("C6 D-BRAM differs");
+
+            // C8 exact cycle count
+            if (freeze_pct == 0) begin
+                $sformat(fname, "%0s/core/%0s/exp_cycles.txt", vec_dir, prog);
+                efd = $fopen(fname, "r");
+                if (efd == 0) fail("cannot open exp_cycles.txt");
+                else begin
+                    n = $fscanf(efd, "%d", exp_cyc);
+                    $fclose(efd);
+                    if (n != 1) fail("bad exp_cycles.txt");
+                    else if (cyc != exp_cyc) begin
+                        $display("  took %0d cycles, timing model says %0d", cyc, exp_cyc);
+                        fail("C8 cycle count differs from the timing model");
+                    end
+                end
+            end
 
             if (prog_errors == 0)
                 $display("ok   %0s  (%0d cycles, %0d MMIO writes)", prog, cyc, n_log);

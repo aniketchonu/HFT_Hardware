@@ -1,0 +1,2 @@
+414
+# 343 instructions + 2 x 34 taken branches/jumps + 1 x 0 MMIO reads + 3 pipeline fill

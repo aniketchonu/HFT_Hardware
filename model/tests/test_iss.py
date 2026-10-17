@@ -208,6 +208,19 @@ def test_hex_files_with_address_jump(tmp=ROOT / "build/test_hex"):
     check_eq(sum(back[5:]), 0, "rest is zero")
 
 
+def test_timing_counters():
+    """taken branches/jumps and MMIO reads are counted (they feed the core's timing model)"""
+    prog = li(1, H.ADDR_SYS) + [
+        B(8, 0, 0, 0),            # beq x0,x0,+8  taken
+        I(1, 0, 0, 5),            #   skipped
+        B(8, 1, 0, 0),            # beq x0,x1     not taken
+        J(4, 0),                  # jal x0,+4     taken (target = next)
+        I(4, 1, 2, 6, 0x03),      # lw x6, 4(x1)  MMIO read (SYS_ID)
+    ]
+    r = ISS(prog + [EBREAK]).run(100)
+    check_eq((r.taken, r.mmio_reads), (2, 1), "taken, mmio_reads")
+
+
 # ---------- 8. compiled program ----------
 def test_smoke_program_passes():
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], capture_output=True, text=True)

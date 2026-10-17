@@ -101,6 +101,8 @@ class RunResult:
     steps: int = 0
     uart: str = ""
     mmio_writes: list = field(default_factory=list)   # (addr, value, size)
+    taken: int = 0                 # taken branches + JAL + JALR (for the core's cycle count)
+    mmio_reads: int = 0            # MMIO loads (each freezes the core for 1 cycle)
     regs: list = field(default_factory=list)
 
 
@@ -144,6 +146,7 @@ class ISS:
 
     def load(self, addr, size, signed):
         if (addr >> 28) == H.MMIO_PREFIX:
+            self.result.mmio_reads += 1
             return self._mmio_read(addr)
         off = self._dmem_index(addr, size)
         v = int.from_bytes(self.dmem[off:off + size], "little")
@@ -289,6 +292,8 @@ class ISS:
         else:
             raise SimError(f"illegal instruction 0x{ins:08X} at 0x{pc:08X}")
 
+        if op in (0x6F, 0x67) or (op == 0x63 and taken):
+            self.result.taken += 1                         # the core flushes 2 instructions here
         self.pc = next_pc
         self.instret += 1
 
