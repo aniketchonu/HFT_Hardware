@@ -1,6 +1,7 @@
 // ============================================================================
-// tb_core.v - runs RISC-V programs on the real core (rtl/core/RISCV_CPU.v) and
-//             checks every result against the Python golden model (rv32im_iss.py)
+// tb_core.v - runs RISC-V programs on the real core (rtl/core/RISCV_CPU.v) with
+//             the real block-RAM memories (rtl/mem/), and checks every result
+//             against the Python golden model (model/rv32im_iss.py)
 //
 // WHY: the core is the most complicated thing we have. Checking it by looking at
 // waveforms would miss things. Instead the same program runs on the Python model
@@ -15,22 +16,28 @@
 // One run goes through a whole list of programs ("suite"). Between programs the
 // core is reset and the memories are reloaded.
 //
-// What the testbench pretends to be:
-//   I-BRAM : 16 KB at 0x0000_0000, answers in the same cycle (like a cache hit)
-//   D-BRAM : 16 KB at 0x0001_0000, byte write strobes, same-cycle read
-//   MMIO   : UART TX (logs the byte), UART STATUS (never busy), SYS_ID, CYCLE,
-//            SYS_EXIT (ends the program). Everything else reads 0.
-//   Cache / UART stall inputs are tied to 0 (no caches in our design).
+// What is real and what is pretend:
+//   I-BRAM : rtl/mem/imem_bram.v, 16 KB at 0x0000_0000, 1-cycle synchronous read
+//   D-BRAM : rtl/mem/dmem_bram.v, 16 KB at 0x0001_0000, 1-cycle read, byte writes
+//   MMIO   : pretend (until Step 6): UART TX logs the byte, UART STATUS is never
+//            busy, SYS_ID, CYCLE, SYS_EXIT ends the program. The rest reads 0.
+//   ext_freeze : driven by the testbench. With +FREEZE=<percent> it freezes the
+//            pipeline at random moments for 1..4 cycles. The results must not
+//            change at all; that proves the freeze path (used by the divider in
+//            Step 5) holds every stage, the PC and the BRAM addresses correctly.
 //
 // Checks per program:
-//   C1 reset: PC is 0 and nothing is written while reset is held
+//   C1 reset: fetch address is 0 and nothing is written while reset is held
 //   C2 the program reaches SYS_EXIT before its cycle limit
 //   C3 no access outside I-BRAM / D-BRAM / MMIO
 //   C4 MMIO writes match the model (same count, same order, same values)
 //   C5 registers x1..x31 match
 //   C6 D-BRAM matches word for word
+//   C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
 //
 // Plusargs: +VECDIR=<folder with core/>   +SUITE=<name>  (reads core/<name>.lst)
+//           +FREEZE=<0..90>  percent of cycles that start a random freeze (default 0)
+//           +SEED=<n>        seed for the freeze pattern (default 1)
 // Each line of the .lst file is "<program folder> <max cycles>".
 //
 // Run:  python scripts/run_tests.py core
@@ -44,7 +51,6 @@ module tb_core;
     localparam IWORDS   = 4096;            // 16 KB
     localparam DWORDS   = 4096;            // 16 KB
     localparam DBASE    = 32'h0001_0000;
-    localparam A_UART_TX     = 32'hF000_0000;
     localparam A_UART_STATUS = 32'hF000_0004;
     localparam A_CYCLE       = 32'hF000_0040;
     localparam A_SYS_EXIT    = 32'hF000_00F0;
@@ -55,23 +61,34 @@ module tb_core;
     reg clk = 0, rst_n = 0;
     always #(T/2) clk = ~clk;
 
-    // ---------------- memories ----------------
-    reg [31:0] imem [0:IWORDS-1];
-    reg [31:0] dmem [0:DWORDS-1];
+    // ---------------- loading buffers + expected results ----------------
+    reg [31:0] load_buf [0:DWORDS-1];
     reg [31:0] exp_dmem [0:DWORDS-1];
     reg [31:0] exp_regs [0:31];
 
-    wire [31:0] imem_addr, dmem_addr, dmem_wdata, mmio_addr, mmio_wdata;
+    // ---------------- the core + real memories ----------------
+    wire [31:0] imem_raddr, imem_rdata;
+    wire [31:0] dmem_raddr, dmem_addr, dmem_wdata, dmem_rdata, mmio_addr, mmio_wdata;
     wire [3:0]  dmem_wstrb;
-    wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren;
+    wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, freeze;
     reg  [31:0] mmio_rd;
+    reg         ext_freeze = 0;
 
-    wire        i_in  = (imem_addr < IWORDS * 4);
-    wire        d_in  = (dmem_addr >= DBASE) && (dmem_addr < DBASE + DWORDS * 4);
-    wire [11:0] d_idx = dmem_addr[13:2];
-    wire [31:0] imem_rdata = i_in ? imem[imem_addr[13:2]] : 32'h0000_0013;
-    wire [31:0] dmem_rdata = d_in ? dmem[d_idx] : 32'h0;
+    RISCV_CPU dut (
+        .clk(clk), .rst_n(rst_n),
+        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+        .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),
+        .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
+        .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
+        .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
+        .csr_bloom_reject(1'b0), .csr_aes_op(1'b0), .csr_bloom_insert(1'b0), .csr_fuzzy_op(1'b0),
+        .ext_freeze(ext_freeze), .freeze(freeze));
 
+    imem_bram #(.WORDS(IWORDS), .AW(12)) u_imem (.clk(clk), .raddr(imem_raddr), .rdata(imem_rdata));
+    dmem_bram #(.WORDS(DWORDS), .AW(12)) u_dmem (.clk(clk), .raddr(dmem_raddr), .rdata(dmem_rdata),
+        .we(dmem_we), .waddr(dmem_addr), .wdata(dmem_wdata), .wstrb(dmem_wstrb));
+
+    // pretend MMIO devices
     reg [31:0] cycle_count;
     always @(*) begin
         case (mmio_addr)
@@ -82,21 +99,8 @@ module tb_core;
         endcase
     end
 
-    RISCV_CPU dut (
-        .clk(clk), .rst_n(rst_n),
-        .imem_addr(imem_addr), .imem_rdata(imem_rdata),
-        .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
-        .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
-        .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
-        .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
-        .csr_bloom_reject(1'b0), .csr_aes_op(1'b0), .csr_bloom_insert(1'b0), .csr_fuzzy_op(1'b0),
-        .uart_tx_stall(1'b0),
-        .icache_miss_pulse(1'b0), .dcache_miss_pulse(1'b0),
-        .icache_stall(1'b0), .dcache_stall(1'b0));
-
-    // the core repeats a frozen MEM stage while it stalls; an access only "happens"
-    // on a clock edge where the pipeline moves
-    wire moving = !dut.cache_stall;
+    wire i_in   = (imem_raddr < IWORDS * 4);
+    wire d_in   = (dmem_addr  >= DBASE) && (dmem_addr  < DBASE + DWORDS * 4);
 
     // ---------------- errors ----------------
     integer errors = 0, prog_errors = 0;
@@ -108,36 +112,46 @@ module tb_core;
         end
     endtask
 
-    // ---------------- bus activity (running flag set by the main loop) ----------------
-    reg        running = 0;
+    // ---------------- random freeze injection ----------------
+    integer freeze_pct = 0, seed = 1, freeze_left = 0, freeze_cycles = 0;
+    reg     running = 0;
+    always @(negedge clk) begin
+        if (running && !exited && freeze_pct > 0) begin
+            if (freeze_left > 0) freeze_left = freeze_left - 1;
+            else if (($random(seed) & 32'h7FFF_FFFF) % 100 < freeze_pct)
+                freeze_left = 1 + (($random(seed) & 32'h7FFF_FFFF) % 4);
+            ext_freeze = (freeze_left > 0);
+            if (ext_freeze) freeze_cycles = freeze_cycles + 1;
+        end else
+            ext_freeze = 0;
+    end
+
+    // ---------------- bus activity ----------------
     reg        exited  = 0;
     integer    n_log = 0;
     reg [31:0] log_addr [0:MAXLOG-1];
     reg [31:0] log_data [0:MAXLOG-1];
-    reg        bad_access_reported = 0;
+    reg        bad_access_reported = 0, frozen_write_reported = 0;
 
     always @(posedge clk) begin
         if (!rst_n) cycle_count <= 0; else cycle_count <= cycle_count + 1;
-
-        // D-BRAM write with byte strobes
-        if (rst_n && dmem_we && d_in) begin
-            if (dmem_wstrb[0]) dmem[d_idx][7:0]   <= dmem_wdata[7:0];
-            if (dmem_wstrb[1]) dmem[d_idx][15:8]  <= dmem_wdata[15:8];
-            if (dmem_wstrb[2]) dmem[d_idx][23:16] <= dmem_wdata[23:16];
-            if (dmem_wstrb[3]) dmem[d_idx][31:24] <= dmem_wdata[31:24];
-        end
 
         if (running && rst_n && !exited) begin
             // C3: every access must land somewhere real
             if (((dmem_we || dmem_re) && !d_in) || !i_in) begin
                 if (!bad_access_reported) begin
-                    $display("  pc=%h dmem_addr=%h we=%b re=%b", imem_addr, dmem_addr, dmem_we, dmem_re);
+                    $display("  fetch=%h dmem_addr=%h we=%b re=%b", imem_raddr, dmem_addr, dmem_we, dmem_re);
                     fail("C3 access outside I-BRAM / D-BRAM");
                 end
                 bad_access_reported = 1;
             end
-            // MMIO write log
-            if (mmio_wen && moving) begin
+            // C7: writes must not repeat while frozen
+            if ((dmem_we || mmio_wen) && freeze) begin
+                if (!frozen_write_reported) fail("C7 write issued while the pipeline is frozen");
+                frozen_write_reported = 1;
+            end
+            // MMIO write log (the core only raises mmio_wen on the edge the store really happens)
+            if (mmio_wen) begin
                 if (n_log < MAXLOG) begin
                     log_addr[n_log] = mmio_addr;
                     log_data[n_log] = mmio_wdata;
@@ -157,14 +171,18 @@ module tb_core;
     task run_program;
         begin
             prog_errors = 0;
-            running = 0; exited = 0; n_log = 0; bad_access_reported = 0;
             rst_n = 0;                          // hold the core still while memories reload
-            // load memories + expected results
-            for (i = 0; i < IWORDS; i = i + 1) imem[i] = 32'h0000_0013;
-            for (i = 0; i < DWORDS; i = i + 1) begin dmem[i] = 0; exp_dmem[i] = 0; end
-            $sformat(fname, "%0s/core/%0s/imem.hex", vec_dir, prog);     $readmemh(fname, imem);
-            $sformat(fname, "%0s/core/%0s/dmem.hex", vec_dir, prog);     $readmemh(fname, dmem);
+            running = 0; exited = 0; n_log = 0; bad_access_reported = 0; frozen_write_reported = 0;
+            // load the BRAMs (through the hierarchy: same as the bitstream would)
+            for (i = 0; i < DWORDS; i = i + 1) load_buf[i] = 32'h0000_0013;
+            $sformat(fname, "%0s/core/%0s/imem.hex", vec_dir, prog);     $readmemh(fname, load_buf);
+            for (i = 0; i < IWORDS; i = i + 1) u_imem.mem[i] = load_buf[i];
+            for (i = 0; i < DWORDS; i = i + 1) load_buf[i] = 32'h0;
+            $sformat(fname, "%0s/core/%0s/dmem.hex", vec_dir, prog);     $readmemh(fname, load_buf);
+            for (i = 0; i < DWORDS; i = i + 1) u_dmem.mem[i] = load_buf[i];
+            for (i = 0; i < DWORDS; i = i + 1) exp_dmem[i] = 0;
             $sformat(fname, "%0s/core/%0s/exp_dmem.hex", vec_dir, prog); $readmemh(fname, exp_dmem);
+            for (i = 0; i < 32; i = i + 1) exp_regs[i] = 0;
             $sformat(fname, "%0s/core/%0s/exp_regs.hex", vec_dir, prog); $readmemh(fname, exp_regs);
 
             // C1 reset
@@ -172,7 +190,7 @@ module tb_core;
                 @(negedge clk);
                 if (dmem_we || mmio_wen) fail("C1 write while in reset");
             end
-            if (imem_addr !== 32'h0) fail("C1 PC is not 0 in reset");
+            if (imem_raddr !== 32'h0) fail("C1 fetch address is not 0 in reset");
             running = 1;
             rst_n = 1;
 
@@ -219,9 +237,9 @@ module tb_core;
             // C6 D-BRAM
             k = 0;
             for (i = 0; i < DWORDS; i = i + 1)
-                if (dmem[i] !== exp_dmem[i]) begin
+                if (u_dmem.mem[i] !== exp_dmem[i]) begin
                     k = k + 1;
-                    if (k <= 4) $display("  dmem[%h] = %h, want %h", DBASE + 4 * i, dmem[i], exp_dmem[i]);
+                    if (k <= 4) $display("  dmem[%h] = %h, want %h", DBASE + 4 * i, u_dmem.mem[i], exp_dmem[i]);
                 end
             if (k != 0) fail("C6 D-BRAM differs");
 
@@ -242,6 +260,9 @@ module tb_core;
     initial begin
         if (!$value$plusargs("VECDIR=%s", vec_dir)) vec_dir = "tb/vectors";
         if (!$value$plusargs("SUITE=%s", suite))    suite   = "random";
+        if (!$value$plusargs("FREEZE=%d", freeze_pct)) freeze_pct = 0;
+        if (!$value$plusargs("SEED=%d", seed))          seed = 1;
+        if (freeze_pct > 90) freeze_pct = 90;
         $sformat(fname, "%0s/core/%0s.lst", vec_dir, suite);
         lst = $fopen(fname, "r");
         if (lst == 0) begin
@@ -260,7 +281,11 @@ module tb_core;
         end
         $fclose(lst);
 
-        $display("suite %0s: %0d programs, %0d errors", suite, n_prog, errors);
+        $display("suite %0s: %0d programs, %0d errors, %0d cycles frozen on purpose (FREEZE=%0d%%)",
+                 suite, n_prog, errors, freeze_cycles, freeze_pct);
+        if (freeze_pct > 0 && freeze_cycles == 0) begin
+            $display("FAIL freeze injection was asked for but never happened"); errors = errors + 1;
+        end
         if (n_prog == 0) begin $display("FAIL no programs in the list"); errors = errors + 1; end
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");

@@ -45,8 +45,10 @@ LOG_DIR = ROOT / "results/logs"
 # "pre": commands to run first (e.g. make test vectors)
 
 # the processor: every file in rtl/core and rtl/fpu (the FPU goes away in Step 3)
+# plus the two block-RAM memories it runs from
 CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/")
-                  for d in ("rtl/core", "rtl/fpu") for p in (ROOT / d).glob("*.v"))
+                  for d in ("rtl/core", "rtl/fpu") for p in (ROOT / d).glob("*.v")) \
+    + ["rtl/mem/imem_bram.v", "rtl/mem/dmem_bram.v"]
 CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
 
 TESTS = [
@@ -72,6 +74,12 @@ TESTS = [
     {"name": "uart",
      "about": "uart_tx/uart_rx: frame shape, 256-byte loopback, back-to-back, 3% clock error, glitch, reset",
      "tb": "tb/periph/tb_uart_loopback.v", "src": ["rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"]},
+    {"name": "imem_bram",
+     "about": "instruction BRAM: starts as nops, exactly 1-cycle read, steady while held, 5000 random reads",
+     "tb": "tb/mem/tb_imem_bram.v", "src": ["rtl/mem/imem_bram.v"]},
+    {"name": "dmem_bram",
+     "about": "data BRAM: 1-cycle read, all byte strobes, same-edge write+read sees new data, 20000 random cycles",
+     "tb": "tb/mem/tb_dmem_bram.v", "src": ["rtl/mem/dmem_bram.v"]},
     {"name": "core_directed",
      "about": "core vs ISS: 10 hand-written hazard programs (load-use, forwarding, flush, x0, MMIO stall...)",
      "pre": [CORE_VECTORS],
@@ -84,6 +92,11 @@ TESTS = [
      "about": "core vs ISS: the compiled C smoke program (divide gives 0 until Step 5)",
      "pre": [CORE_VECTORS],
      "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=smoke"]},
+    {"name": "core_freeze",
+     "about": "core vs ISS: all 50 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"],
+     "plusargs": ["SUITE=all", "FREEZE=30", "SEED=7"]},
 ]
 
 

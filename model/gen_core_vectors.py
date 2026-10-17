@@ -11,15 +11,16 @@ Writes, under tb/vectors/core/:
     <program>/exp_regs.hex   x0..x31 at the end (from the ISS)
     <program>/exp_dmem.hex   D-BRAM at the end
     <program>/exp_mmio.txt   every MMIO write in order: "addr size data"
-    directed.lst / random.lst / smoke.lst   which programs each suite runs + cycle limit
+    directed.lst / random.lst / all.lst / smoke.lst   which programs each suite runs + cycle limit
 
 Suites:
     directed  hand-written programs, one per pipeline danger (load-use, forwarding,
               flushes, x0, byte/half access, MUL, MMIO stall, store->load, loops)
     random    random programs with a fixed seed, biased so that instructions use the
               results of the last few instructions (that's where pipelines break)
-    smoke     the C program sw/programs/smoke, compiled. Rebuilt only if a RISC-V
-              compiler is installed; otherwise the copy already in the repo is used.
+    smoke     the C program sw/programs/smoke, compiled. The saved copy is used;
+              --rebuild-smoke recompiles it (needs a RISC-V compiler).
+    all       directed + random together (the freeze test runs this one)
 
 DIV/DIVU/REM/REMU are left out of directed/random until Step 5 connects the
 divider (the core returns 0 for them until then). The smoke suite does divide, so its expected
@@ -380,24 +381,29 @@ def random_programs(n, seed, length):
 # ============================================================================
 # smoke: the compiled C program
 # ============================================================================
-def smoke():
-    """returns a list entry for the smoke suite, or None"""
-    d = OUT / "smoke"
+def smoke(rebuild):
+    """Smoke suite. The saved vectors are used as they are, so running the tests
+    never changes files in the repo. They are rebuilt from the C source only with
+    --rebuild-smoke (needs a RISC-V compiler), or when none are saved yet."""
+    have = (OUT / "smoke" / "imem.hex").exists() and (OUT / "smoke.lst").exists()
+    if have and not rebuild:
+        print("smoke: using the saved vectors in tb/vectors/core/smoke (--rebuild-smoke to remake)")
+        return
     build = ROOT / "build/smoke"
-    code = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,
-                          capture_output=True, text=True).returncode
-    if code == 0 and (build / "imem.hex").exists():
-        prog = load_hex_words(build / "imem.hex")
-        dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
-        limit = emit("smoke", prog, dmem, div_returns_zero=True, max_steps=5_000_000)
-        print("smoke: rebuilt from sw/programs/smoke")
-        return ("smoke", limit)
-    if (d / "imem.hex").exists():
-        print("smoke: no RISC-V compiler here, using the vectors already in tb/vectors/core/smoke")
-        old = (OUT / "smoke.lst").read_text().split() if (OUT / "smoke.lst").exists() else ["smoke", "2000000"]
-        return ("smoke", int(old[1]))
-    print("smoke: no RISC-V compiler and no saved vectors; smoke suite will be empty")
-    return None
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not (build / "imem.hex").exists():
+        if have:
+            print("smoke: could not compile (no RISC-V compiler?), keeping the saved vectors")
+            return
+        print("smoke: no RISC-V compiler and no saved vectors; the smoke suite will be empty")
+        write_list("smoke", [])
+        return
+    prog = load_hex_words(build / "imem.hex")
+    dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
+    limit = emit("smoke", prog, dmem, div_returns_zero=True, max_steps=5_000_000)
+    write_list("smoke", [("smoke", limit)])
+    print("smoke: rebuilt from sw/programs/smoke")
 
 
 def main():
@@ -405,16 +411,17 @@ def main():
     ap.add_argument("--n", type=int, default=40, help="number of random programs")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
-    ap.add_argument("--no-smoke", action="store_true")
+    ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
+    ap.add_argument("--rebuild-smoke", action="store_true", help="recompile sw/programs/smoke and remake its answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
-    entries = []
+    directed = []
     for name, fn in DIRECTED:
         prog, dmem = fn()
-        entries.append((name, emit(name, prog, dmem)))
-    write_list("directed", entries)
-    print(f"directed: {len(entries)} programs")
+        directed.append((name, emit(name, prog, dmem)))
+    write_list("directed", directed)
+    print(f"directed: {len(directed)} programs")
 
     # old random folders from a bigger --n would pile up; clear them first
     for old in OUT.glob("rand_*"):
@@ -422,10 +429,10 @@ def main():
     entries = [(name, emit(name, prog, dmem)) for name, prog, dmem in random_programs(a.n, a.seed, a.length)]
     write_list("random", entries)
     print(f"random: {len(entries)} programs, seed {a.seed}")
+    write_list("all", directed + entries)          # used by the freeze test
 
     if not a.no_smoke:
-        s = smoke()
-        write_list("smoke", [s] if s else [])
+        smoke(a.rebuild_smoke)
 
 
 if __name__ == "__main__":
