@@ -9,37 +9,43 @@
 module RISCV_CPU (
     input  wire        clk,
     input  wire        rst_n,
-    // ----- Instruction Memory Interface (to I-Cache) -----
-    output wire [31:0] imem_addr,   // byte address (= PC)
-    input  wire [31:0] imem_rdata,  // instruction word
-    // ----- Data Memory Interface (to D-Cache) -----
-    output wire [31:0] dmem_addr,   // byte address
-    output wire [31:0] dmem_wdata,  // write data
-    output wire [3:0]  dmem_wstrb,  // byte write strobe
-    output wire        dmem_we,     // write enable
-    output wire        dmem_re,     // read enable
-    input  wire [31:0] dmem_rdata,  // read data
+    // ----- Instruction BRAM (synchronous read, 1 cycle) -----
+    // imem_raddr is the address of the NEXT instruction (the PC after this clock
+    // edge). The BRAM registers it on the same edge as the PC, so imem_rdata is
+    // always the instruction at the current PC.
+    output wire [31:0] imem_raddr,
+    input  wire [31:0] imem_rdata,
+    // ----- Data BRAM (synchronous read, write in MEM) -----
+    // Reads: dmem_raddr is given one cycle early (the load is in EX), so the data
+    // is there when the load reaches MEM. While frozen it repeats the MEM address.
+    // Writes: dmem_addr/wdata/wstrb/we belong to the store in MEM; we is never 1
+    // while the pipeline is frozen, so every store is written exactly once.
+    output wire [31:0] dmem_raddr,
+    output wire [31:0] dmem_addr,
+    output wire [31:0] dmem_wdata,
+    output wire [3:0]  dmem_wstrb,
+    output wire        dmem_we,
+    output wire        dmem_re,     // a load is in MEM (not used by the BRAM, handy for checks)
+    input  wire [31:0] dmem_rdata,
     // -- MMIO bus (Phase 1) --------------------------------------
     output wire        mmio_en,     // 1 when MEM address bit[31]=1
     output wire        mmio_wen,    // MMIO write enable
     output wire        mmio_ren,    // MMIO read enable
     output wire [31:0] mmio_addr,   // full byte address to MMIO
     output wire [31:0] mmio_wdata,  // write data to MMIO
-    input  wire [31:0] mmio_rd_data, // read data from MMIO
+    input  wire [31:0] mmio_rd_data, // read data from MMIO (combinational, sampled by the core)
     // -- Phase 2: Coprocessor CSR pulse inputs --------------------
     input  wire        csr_bloom_reject,
     input  wire        csr_aes_op,
     input  wire        csr_bloom_insert,
     // -- Phase 5: Fuzzy search CSR pulse
     input  wire        csr_fuzzy_op,
-    // -- Phase 1: UART stall
-    input  wire        uart_tx_stall,
-    // -- Cache miss pulses (from external cache modules) ----------
-    input  wire        icache_miss_pulse,
-    input  wire        dcache_miss_pulse,
-    // -- Cache stalls (from external cache modules) ---------------
-    input  wire        icache_stall,
-    input  wire        dcache_stall
+    // -- Freeze request from outside (later: multi-cycle divider). While 1, every
+    //    pipeline register, the PC and the BRAM read addresses hold still.
+    input  wire        ext_freeze,
+    // -- 1 when the pipeline is frozen this cycle (outside logic must not act on
+    //    the MEM-stage request twice; writes are already gated)
+    output wire        freeze
 );
 
     // =========================================================================
@@ -101,10 +107,12 @@ module RISCV_CPU (
     wire                    Predict_Taken, ID_Predict_Taken, EX_Predict_Taken;
 
     // =========================================================================
-    // Global pipeline freeze from caches
+    // Global pipeline freeze (HFT Step 2: the caches are gone; what is left is
+    // the 1-cycle MMIO read stall and the outside freeze request)
     // =========================================================================
     wire mmio_stall;
-    wire cache_stall = icache_stall || dcache_stall || mmio_stall || uart_tx_stall;
+    assign freeze = mmio_stall || ext_freeze;
+    wire cache_stall = freeze;      // old name, kept so the rest of the file reads the same
 
     // =========================================================================
     // F-Extension (Phase 8): FPU signals
@@ -138,18 +146,18 @@ module RISCV_CPU (
     // =========================================================================
     // Instruction memory interface
     // =========================================================================
-    assign imem_addr = IF_PC;
-    assign IF_Instr  = imem_rdata;
+    assign IF_Instr   = imem_rdata;      // imem_raddr is assigned below, after Next_PC
 
     // Data memory interface
+    assign dmem_raddr = cache_stall ? MEM_ALU_Result : EX_ALU_Result;
     assign dmem_addr  = MEM_ALU_Result;
     assign dmem_wdata = MEM_Mem_W_Data;
     assign dmem_wstrb = MEM_Mem_W_Strb;
-    assign dmem_we    = MEM_Mem_w && !mmio_en;
+    assign dmem_we    = MEM_Mem_w && !mmio_en && !cache_stall;
     assign dmem_re    = MEM_Mem_r && !mmio_en;
     // MMIO decode
     assign mmio_en    = (MEM_ALU_Result[31:28] == 4'hF) && (MEM_Mem_r || MEM_Mem_w);
-    assign mmio_wen   = MEM_Mem_w && mmio_en;
+    assign mmio_wen   = MEM_Mem_w && mmio_en && !cache_stall;
     assign mmio_ren   = MEM_Mem_r && mmio_en;
     assign mmio_addr  = MEM_ALU_Result;
     assign mmio_wdata = MEM_Mem_W_Data;
@@ -216,6 +224,9 @@ module RISCV_CPU (
                      (EX_Predict_Taken && ~(Branch_Taken || EX_Jump))  ? EX_PC_Plus_4  :
                      (Predict_Taken)                                    ? BTB_PC        :
                      (IF_ID_w)                                          ? IF_PC + 32'd4 : IF_PC;
+
+    // the instruction BRAM reads the address the PC is about to take
+    assign imem_raddr = Next_PC;
 
     assign EX_PC_Plus_4 = EX_PC + 32'd4;
 
@@ -338,7 +349,7 @@ module RISCV_CPU (
         .Rs2Addr      (ID_Rs2_Addr),
         .RdAddr       (EX_Rd_Addr),
         .EX_Mem_r     (EX_Mem_r),
-        .uart_tx_stall(uart_tx_stall),
+        .uart_tx_stall(1'b0),           // UART waits are done in software (status poll)
         .ID_Mem_w     (ID_Mem_w),
         .fpu_busy     (fpu_busy),       // Phase 8: FPU stall
         .IF_ID_w      (IF_ID_w),
@@ -403,8 +414,8 @@ module RISCV_CPU (
         .CSR_R_Data   (CSR_R_Data),
         .instr_retired(instr_retired),
         .branch_miss  (Branch_Taken && !cache_stall),
-        .icache_miss  (icache_miss_pulse),
-        .dcache_miss  (dcache_miss_pulse),
+        .icache_miss  (1'b0),           // no caches any more
+        .dcache_miss  (1'b0),
         .bloom_reject (csr_bloom_reject),
         .aes_op       (csr_aes_op),
         .bloom_insert (csr_bloom_insert),
