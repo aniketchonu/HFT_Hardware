@@ -101,7 +101,11 @@ module RISCV_CPU (
     // the 1-cycle MMIO read stall and the outside freeze request)
     // =========================================================================
     wire mmio_stall;
-    assign freeze = mmio_stall || ext_freeze;
+    wire div_stall;                 // a divide is working in EX (Step 5)
+    wire        EX_is_div, div_running, div_done;
+    wire [31:0] div_result;
+    wire other_freeze = mmio_stall || ext_freeze;
+    assign freeze = other_freeze || div_stall;
     wire cache_stall = freeze;      // old name, kept so the rest of the file reads the same
 
     // =========================================================================
@@ -198,7 +202,8 @@ module RISCV_CPU (
     assign Src2 = (EX_ALU_src2) ? EX_Imm : Src2_Data;
 
     assign EX_ALU_Result = (EX_Branch)  ? PC_Plus_Imm :
-                           (EX_CSR_en)  ? CSR_R_Data  : ALU_Result;
+                           (EX_CSR_en)  ? CSR_R_Data  :
+                           (EX_is_div)  ? div_result  : ALU_Result;
 
     // WB mux
     assign WB_Data = (WB_WB_sel == 2'b00) ? WB_ALU_Result  :
@@ -330,6 +335,30 @@ module RISCV_CPU (
         .instr_retired(instr_retired)
     );
 
+    // =========================================================================
+    // Divider (HFT Step 5). DIV/DIVU/REM/REMU sit in EX for exactly 34 cycles:
+    // the divider starts on the first cycle (only once nothing else is freezing
+    // the pipeline, so the costs simply add up), the whole pipeline freezes for
+    // 33 cycles, and on the 34th the result goes out through EX_ALU_Result like
+    // any ALU result (forwarding works as usual).
+    // =========================================================================
+    assign EX_is_div = (ALU_Ctrl_op == `ALU_CTRL_DIV)  || (ALU_Ctrl_op == `ALU_CTRL_DIVU) ||
+                       (ALU_Ctrl_op == `ALU_CTRL_REM)  || (ALU_Ctrl_op == `ALU_CTRL_REMU);
+    assign div_stall = EX_is_div && !div_done;
+
+    div_unit Divider (
+        .clk      (clk),
+        .rst_n    (rst_n),
+        .start    (EX_is_div && !div_running && !other_freeze),
+        .ack      (div_done && !other_freeze),         // the divide leaves EX this cycle
+        .op       (EX_Funct3[1:0]),
+        .dividend (Src1_Data),
+        .divisor  (Src2_Data),
+        .running  (div_running),
+        .done     (div_done),
+        .result   (div_result)
+    );
+
     ALU Arithmetic_Logic_Unit (
         .Src1        (Src1),
         .Src2        (Src2),
@@ -396,34 +425,36 @@ module RISCV_CPU (
         .MEM_Funct3   (MEM_Funct3)
     );
 
-    // MMIO read-path mux (Registered for timing and load-delay)
+    // MMIO read path (HFT Step 5: rewritten).
+    // An MMIO load freezes the pipeline for exactly ONE cycle, once, to register the
+    // device's data (keeps the device -> core path off the critical path):
+    //   cycle 1: mmio_stall = 1, mmio_rd_data_r <= device data, mmio_got <= 1
+    //   later  : mmio_got = 1, the load unit uses mmio_rd_data_r
+    // mmio_got clears when the pipeline moves (a new instruction enters MEM).
+    // The old version toggled a stall flag every cycle, so if something else (a
+    // divide, ext_freeze) froze the pipeline while an MMIO load sat in MEM, the load
+    // stalled again every other cycle and the exact cycle count came out 1 too high.
+    // Found by tb_core check C8 (directed/div, random rand_005).
+    // (This also covers the Step 1 fix: the registered data is only used by the
+    // MMIO load it belongs to.)
     reg [31:0] mmio_rd_data_r;
-    reg        mmio_en_r;
-    reg        mmio_stall_r;
+    reg        mmio_got;
 
     always @(posedge clk) begin
         if (!rst_n) begin
             mmio_rd_data_r <= 32'h0;
-            mmio_en_r      <= 1'b0;
-            mmio_stall_r   <= 1'b0;
-        end else begin
-            mmio_rd_data_r <= mmio_rd_data;
-            // FIX (HFT Step 1): this used to be "mmio_en_r <= mmio_en". An MMIO load sits in
-            // MEM for 2 cycles, so mmio_en_r was still 1 in the cycle AFTER it, and a
-            // D-BRAM load right behind an MMIO access got the MMIO data instead of its
-            // own (same after an MMIO store). The registered MMIO data belongs to the
-            // load in MEM only in the cycle right after its stall cycle.
-            // Found by tb_core directed/mmio (x6, x9).
-            mmio_en_r      <= mmio_stall;
-            // Unconditional toggle prevents stall mis-ordering
-            // with respect to cache-miss pipeline freezes.
-            mmio_stall_r <= mmio_ren && !mmio_stall_r;
+            mmio_got       <= 1'b0;
+        end else if (!cache_stall) begin
+            mmio_got       <= 1'b0;                 // pipeline moves: next instruction in MEM
+        end else if (mmio_ren && !mmio_got) begin
+            mmio_rd_data_r <= mmio_rd_data;         // the one stall cycle: capture
+            mmio_got       <= 1'b1;
         end
     end
 
-    assign mmio_stall = mmio_ren && !mmio_stall_r;
+    assign mmio_stall = mmio_ren && !mmio_got;
 
-    wire [31:0] ldu_mem_in = mmio_en_r ? mmio_rd_data_r : dmem_rdata;
+    wire [31:0] ldu_mem_in = (mmio_en && mmio_got) ? mmio_rd_data_r : dmem_rdata;
 
     LDU Load_Data_Unit (
         .MEM_Funct3(MEM_Funct3),

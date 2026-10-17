@@ -35,7 +35,7 @@ module ALU(
                 Mul_Result = Src1_Signed * Src2_Signed;
                 ALU_Result = Mul_Result[31:0];
             end
-            `ALU_CTRL_DIV   : ALU_Result = 32'h0; // Removed combinatorial divider to meet timing
+            `ALU_CTRL_DIV   : ALU_Result = 32'h0; // divides: result comes from div_unit (Div_Unit.v), not the ALU
             `ALU_CTRL_REM   : ALU_Result = 32'h0; // Removed combinatorial divider to meet timing
             `ALU_CTRL_MULH  : begin
                 Mul_Result = Src1_Signed * Src2_Signed;
