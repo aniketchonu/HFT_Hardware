@@ -34,7 +34,6 @@ module ID_EX(
     input [6:0] ID_Funct7,
     input [2:0] ID_Funct3,
     input ID_CSR_en,
-    input ID_Predict_Taken,
 
     // Control Signal Outputs
     output reg [1:0] EX_ALU_op,
@@ -57,8 +56,7 @@ module ID_EX(
     output reg [`ADDR_WIDTH - 1:0] EX_Rd_Addr,
     output reg [6:0] EX_Funct7,
     output reg [2:0] EX_Funct3,
-    output reg EX_CSR_en,
-    output reg EX_Predict_Taken
+    output reg EX_CSR_en
 );
     // Bubble: either flush (branch) or stall (load-use) zeroes all control signals.
     // A branch flush takes priority — it must override a stall if both fire.
@@ -85,7 +83,6 @@ module ID_EX(
             EX_Funct7 <= 0;
             EX_Funct3 <= 0;
             EX_CSR_en <= 0;
-            EX_Predict_Taken <= 0;
         end
         else if (!ID_EX_Freeze) begin   // CHANGE THIS: was just "else"
             // Control Signals — zeroed on any bubble
@@ -110,7 +107,6 @@ module ID_EX(
             EX_Rd_Addr <= insert_bubble ? 0 : ID_Rd_Addr; // zero Rd on bubble for forwarding safety
             EX_Funct7 <= ID_Funct7;
             EX_Funct3 <= ID_Funct3;
-            EX_Predict_Taken <= insert_bubble ? 0 : ID_Predict_Taken;
         end
     end
 endmodule

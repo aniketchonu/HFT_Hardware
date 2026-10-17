@@ -66,15 +66,6 @@
     // J-Type
     `define J_TYPE_JAL      7'b1101111
 
-    // F-Extension (RV32F) Opcodes
-    `define FP_LOAD         7'b0000111   // FLW
-    `define FP_STORE        7'b0100111   // FSW
-    `define FP_OP           7'b1010011   // FADD.S, FSUB.S, FMUL.S, etc.
-    `define FMADD           7'b1000011   // FMADD.S
-    `define FMSUB           7'b1000111   // FMSUB.S
-    `define FNMSUB          7'b1001011   // FNMSUB.S
-    `define FNMADD          7'b1001111   // FNMADD.S
-
     // ============================================================================
     // ALU Operation Types (used by Control Unit)
     // ============================================================================
@@ -118,34 +109,15 @@
     `define NOP 32'h00000013           // ADDI x0, x0, 0
 
     // ============================================================================
-    // Branch Prediction Unit (BPU) Configuration
-    // ============================================================================
-    `define BHT_PC_WIDTH    6
-    `define BTB_PC_WIDTH    6
-    `define BHT_SIZE        64
-    `define BTB_SIZE        64
-
-    // ============================================================================
-    // CSR Addresses - Phase 0 Extended Set
+    // CSR addresses (HFT Step 3: only what CSR.v implements)
     // ============================================================================
     `define CSR_MSTATUS     12'h300
     `define CSR_MTVEC       12'h305
     `define CSR_MEPC        12'h341
     `define CSR_MCAUSE      12'h342
-    `define CSR_RDCYCLE     12'hC00
-    `define CSR_MINSTRET    12'hC02
-    `define CSR_BRANCH_MISS 12'hB00
-    `define CSR_ICACHE_MISS 12'hB01
-    `define CSR_DCACHE_MISS 12'hB02
-    `define CSR_BLOOM_REJ   12'hB03
-    `define CSR_AES_OPS     12'hB04
-    `define CSR_BLOOM_INS   12'hB05
-    `define CSR_FUZZY_OPS   12'hB06
+    `define CSR_MCYCLE      12'hB00
+    `define CSR_MINSTRET    12'hB02
+    `define CSR_CYCLE       12'hC00
+    `define CSR_INSTRET     12'hC02
 
-    // F-Extension CSR Addresses
-    `define CSR_FFLAGS      12'h001
-    `define CSR_FRM         12'h002
-    `define CSR_FCSR        12'h003
-
-// `define ENABLE_FPU   // Uncomment to enable Phase 8 FPU extension (uses ~4K LUTs)
 `endif // SYSTEM_DEF_VH

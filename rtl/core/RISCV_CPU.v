@@ -1,8 +1,11 @@
 `timescale 1ns/1ps
 // ============================================================================
-// RISCV_CPU.v  - Five-Stage Pipelined RV32IM CPU  (Phase 0 + Phase 1 + Phase 2)
-// UPDATED: Cache miss CSR pulse inputs now come from external cache modules.
-//          Cache stalls integrated into pipeline freeze logic.
+// RISCV_CPU.v - 5-stage pipelined RV32IM core (IF, ID, EX, MEM, WB)
+//   - runs from two block RAMs (rtl/mem/), 1-cycle fetch and load (Step 2)
+//   - no caches, no branch prediction, no FPU: every instruction's timing is
+//     fixed and known (Step 3)
+//   - one freeze signal holds the whole pipeline (MMIO read stall, ext_freeze)
+//   - notes on every change: rtl/core/CHANGES.md
 // ============================================================================
 `include "SYSTEM_DEF.vh"
 
@@ -34,12 +37,6 @@ module RISCV_CPU (
     output wire [31:0] mmio_addr,   // full byte address to MMIO
     output wire [31:0] mmio_wdata,  // write data to MMIO
     input  wire [31:0] mmio_rd_data, // read data from MMIO (combinational, sampled by the core)
-    // -- Phase 2: Coprocessor CSR pulse inputs --------------------
-    input  wire        csr_bloom_reject,
-    input  wire        csr_aes_op,
-    input  wire        csr_bloom_insert,
-    // -- Phase 5: Fuzzy search CSR pulse
-    input  wire        csr_fuzzy_op,
     // -- Freeze request from outside (later: multi-cycle divider). While 1, every
     //    pipeline register, the PC and the BRAM read addresses hold still.
     input  wire        ext_freeze,
@@ -76,7 +73,6 @@ module RISCV_CPU (
     wire                    ID_Mem_r, EX_Mem_r, MEM_Mem_r;
     wire                    ID_Branch, EX_Branch;
     wire                    ID_Jump, EX_Jump;
-    wire [1:0]              PC_sel;
     wire                    IF_ID_Flush;
     wire                    ID_EX_Flush, ID_EX_Flush_0, ID_EX_Flush_1;
 
@@ -91,7 +87,7 @@ module RISCV_CPU (
     wire [`DATA_WIDTH-1:0]  EX_PC_Plus_4, MEM_PC_Plus_4, WB_PC_Plus_4;
     reg  [`DATA_WIDTH-1:0]  EX_Mem_W_Data;       // aligned store data (byte-replicated)
     wire [`DATA_WIDTH-1:0]  MEM_Mem_W_Data;
-    wire [`DATA_WIDTH-1:0]  MEM_Mem_R_Data, WB_Mem_R_Data;
+    wire [`DATA_WIDTH-1:0]  WB_Mem_R_Data;
     wire [`DATA_WIDTH-1:0]  WB_Data;
     wire [1:0]              Forward_A, Forward_B;
     reg  [3:0]              EX_Mem_W_Strb;       // aligned store strobe (addr-adjusted)
@@ -101,11 +97,6 @@ module RISCV_CPU (
     wire                    ID_CSR_en, EX_CSR_en;
     wire [`DATA_WIDTH-1:0]  CSR_R_Data;
 
-    wire                    Predict;
-    wire [`PC_WIDTH-1:0]    BTB_PC;
-    wire                    BTB_Valid;
-    wire                    Predict_Taken, ID_Predict_Taken, EX_Predict_Taken;
-
     // =========================================================================
     // Global pipeline freeze (HFT Step 2: the caches are gone; what is left is
     // the 1-cycle MMIO read stall and the outside freeze request)
@@ -113,35 +104,6 @@ module RISCV_CPU (
     wire mmio_stall;
     assign freeze = mmio_stall || ext_freeze;
     wire cache_stall = freeze;      // old name, kept so the rest of the file reads the same
-
-    // =========================================================================
-    // F-Extension (Phase 8): FPU signals
-    // =========================================================================
-`ifdef ENABLE_FPU
-    wire        is_fp_op  = (Opcode == `FP_OP);
-    wire        is_flw    = (Opcode == `FP_LOAD);
-    wire        is_fsw    = (Opcode == `FP_STORE);
-
-    // FPU sub-unit signals
-    wire [31:0] fpu_rs1_data, fpu_rs2_data, fpu_rs3_data;
-    wire [31:0] fpu_result_w, fpu_int_result_w;
-    wire        fpu_done_w, fpu_to_int_w;
-    wire [4:0]  fpu_flags_w;
-
-    // FPU enable (in EX stage when FP_OP opcode reaches EX)
-    wire        ex_is_fp_op = (EX_Funct7 != 7'h0 || EX_Funct3 != 3'h0) ? 1'b0 : 1'b0; // placeholder
-    // We decode FPU enable from the EX-stage opcode (passed through pipeline)
-    // For now, FPU is started when fpu_en is asserted
-    reg         fpu_en_r;
-    wire [4:0]  fpu_op_w  = EX_Funct7[6:2]; // funct5 for FP operations
-    wire [2:0]  fpu_rm_w  = EX_Funct3;
-
-    // FPU busy: stall pipeline during FDIV (op=3) or FSQRT (op=4)
-    wire        fpu_busy = fpu_en_r && !fpu_done_w &&
-                           (fpu_op_w == 5'd3 || fpu_op_w == 5'd4);
-`else
-    wire        fpu_busy = 1'b0;
-`endif
 
     // =========================================================================
     // Instruction memory interface
@@ -164,12 +126,6 @@ module RISCV_CPU (
 
     // Load data unit
     wire [`DATA_WIDTH-1:0] ldu_out;
-
-    // Branch prediction glue
-    // Disabled: BTB/BHT prediction causes wrong PC redirections in the
-    // firmware's small 32-word loop due to aliasing and stale predictions.
-    // With BTB disabled, all branches/jumps simply pay a 2-cycle penalty.
-    assign Predict_Taken = 1'b0;
 
     // Instruction decode fields
     assign Opcode      = ID_Instr[6:0];
@@ -213,17 +169,15 @@ module RISCV_CPU (
     // later link value (ra) came out 1 too big. Found by tb_core directed/jal_jalr.
     wire [`PC_WIDTH-1:0] EX_Target = {EX_ALU_Result[`PC_WIDTH-1:1], 1'b0};
 
-    // Branch prediction wrong target check
-    wire Wrong_Target = EX_Predict_Taken && (Branch_Taken || EX_Jump) && (EX_Target != ID_PC);
-
-    // PC select mux — cache_stall freezes PC
+    // PC select (HFT Step 3: no branch prediction). Every taken branch or jump is
+    // resolved in EX and costs exactly 2 cycles (the 2 younger instructions are
+    // flushed), so branch timing never depends on history.
     wire [`PC_WIDTH-1:0] Next_PC;
-    assign Next_PC = (~rst_n) ? 32'h0 :
-                     (cache_stall)                                      ? IF_PC        :
-                     ((Branch_Taken || EX_Jump) && (~EX_Predict_Taken || Wrong_Target)) ? EX_Target     :
-                     (EX_Predict_Taken && ~(Branch_Taken || EX_Jump))  ? EX_PC_Plus_4  :
-                     (Predict_Taken)                                    ? BTB_PC        :
-                     (IF_ID_w)                                          ? IF_PC + 32'd4 : IF_PC;
+    assign Next_PC = (~rst_n)                  ? 32'h0     :
+                     (cache_stall)             ? IF_PC     :      // frozen
+                     (Branch_Taken || EX_Jump) ? EX_Target :      // taken branch / jump
+                     (IF_ID_w)                 ? IF_PC + 32'd4 :
+                                                 IF_PC;           // load-use stall
 
     // the instruction BRAM reads the address the PC is about to take
     assign imem_raddr = Next_PC;
@@ -270,27 +224,6 @@ module RISCV_CPU (
         .IF_PC        (IF_PC)
     );
 
-    BHT Branch_History_Table (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .PC_Tag    (IF_PC[`BHT_PC_WIDTH+1:2]),
-        .Branch_Taken(Branch_Taken),
-        .EX_PC_Tag (EX_PC[`BHT_PC_WIDTH+1:2]),
-        .EX_Branch (EX_Branch),
-        .Predict   (Predict)
-    );
-
-    BTB Branch_Tag_Buffer (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .PC_Tag    (IF_PC[`BTB_PC_WIDTH+1:2]),
-        .BTB_PC    (BTB_PC),
-        .BTB_Valid (BTB_Valid),
-        .EX_PC_Tag (EX_PC[`BTB_PC_WIDTH+1:2]),
-        .Branch_PC (EX_Target),
-        .Branch_Taken(Branch_Taken)
-    );
-
     IF_ID IF_ID_inst (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -298,10 +231,8 @@ module RISCV_CPU (
         .IF_ID_Flush     (IF_ID_Flush && !cache_stall),
         .IF_PC           (IF_PC),
         .IF_Instr        (IF_Instr),
-        .IF_Predict_Taken(Predict_Taken),
         .ID_PC           (ID_PC),
-        .ID_Instr        (ID_Instr),
-        .ID_Predict_Taken(ID_Predict_Taken)
+        .ID_Instr        (ID_Instr)
     );
 
     RF Register_File (
@@ -320,9 +251,6 @@ module RISCV_CPU (
         .Opcode         (Opcode),
         .Branch_Taken   (Branch_Taken),
         .ID_EX_Jump     (EX_Jump),
-        .EX_Predict_Taken(EX_Predict_Taken),
-        .ID_PC          (ID_PC),
-        .Branch_PC      (EX_Target),
         .Imm_Type       (Imm_Type),
         .ALU_op         (ID_ALU_op),
         .WB_sel         (ID_WB_sel),
@@ -349,9 +277,7 @@ module RISCV_CPU (
         .Rs2Addr      (ID_Rs2_Addr),
         .RdAddr       (EX_Rd_Addr),
         .EX_Mem_r     (EX_Mem_r),
-        .uart_tx_stall(1'b0),           // UART waits are done in software (status poll)
         .ID_Mem_w     (ID_Mem_w),
-        .fpu_busy     (fpu_busy),       // Phase 8: FPU stall
         .IF_ID_w      (IF_ID_w),
         .ID_EX_Flush_0(ID_EX_Flush_0)
     );
@@ -381,7 +307,6 @@ module RISCV_CPU (
         .ID_Funct7       (ID_Funct7),
         .ID_Funct3       (ID_Funct3),
         .ID_CSR_en       (ID_CSR_en),
-        .ID_Predict_Taken(ID_Predict_Taken),
         .EX_ALU_op       (EX_ALU_op),
         .EX_ALU_src1     (EX_ALU_src1),
         .EX_ALU_src2     (EX_ALU_src2),
@@ -400,8 +325,7 @@ module RISCV_CPU (
         .EX_Rd_Addr      (EX_Rd_Addr),
         .EX_Funct7       (EX_Funct7),
         .EX_Funct3       (EX_Funct3),
-        .EX_CSR_en       (EX_CSR_en),
-        .EX_Predict_Taken(EX_Predict_Taken)
+        .EX_CSR_en       (EX_CSR_en)
     );
 
     CSR Control_State_Register (
@@ -409,24 +333,13 @@ module RISCV_CPU (
         .rst_n        (rst_n),
         .CSR_en       (EX_CSR_en),
         .CSR_Addr     (EX_Imm[11:0]),
-        .CSR_W_Data   (Src1_Data),
+        // FIX (HFT Step 3): CSRRWI/CSRRSI/CSRRCI (funct3[2] = 1) use the 5-bit
+        // rs1 field itself as the value (zimm), not the register it names.
+        .CSR_W_Data   (EX_Funct3[2] ? {27'b0, EX_Rs1_Addr} : Src1_Data),
         .Funct3       (EX_Funct3),
         .CSR_R_Data   (CSR_R_Data),
-        .instr_retired(instr_retired),
-        .branch_miss  (Branch_Taken && !cache_stall),
-        .icache_miss  (1'b0),           // no caches any more
-        .dcache_miss  (1'b0),
-        .bloom_reject (csr_bloom_reject),
-        .aes_op       (csr_aes_op),
-        .bloom_insert (csr_bloom_insert),
-        .fuzzy_op     (csr_fuzzy_op),
-`ifdef ENABLE_FPU
-        .fpu_flags_in   (fpu_flags_w),      // Phase 8
-        .fpu_flags_valid (fpu_done_w && fpu_en_r)  // Phase 8
-`else
-        .fpu_flags_in   (5'b0),
-        .fpu_flags_valid (1'b0)
-`endif
+        .freeze       (cache_stall),
+        .instr_retired(instr_retired)
     );
 
     ALU Arithmetic_Logic_Unit (
@@ -550,57 +463,5 @@ module RISCV_CPU (
         .WB_ALU_Result(WB_ALU_Result),
         .WB_Rd_Addr   (WB_Rd_Addr)
     );
-
-    // =========================================================================
-    // F-Extension (Phase 8): FPU Register File and Processing Unit
-    // =========================================================================
-
-`ifdef ENABLE_FPU
-    // FPU enable register — tracks when we're in an FP_OP
-    always @(posedge clk) begin
-        if (!rst_n)
-            fpu_en_r <= 1'b0;
-        else if (cache_stall)
-            fpu_en_r <= fpu_en_r;
-        else
-            fpu_en_r <= is_fp_op;  // set when FP_OP is in ID stage
-    end
-
-    // Floating-point register file
-    wire        freg_we = (fpu_done_w && fpu_en_r && !fpu_to_int_w) ? 1'b1 : 1'b0;
-    wire [4:0]  freg_rd_addr = WB_Rd_Addr; 
-    wire [31:0] freg_rd_data = fpu_result_w;
-
-    fregfile Float_Register_File (
-        .clk      (clk),
-        .rst_n    (rst_n),
-        .we       (freg_we),
-        .rd_addr  (freg_rd_addr),
-        .rd_data  (freg_rd_data),
-        .rs1_addr (ID_Rs1_Addr),
-        .rs2_addr (ID_Rs2_Addr),
-        .rs3_addr (ID_Instr[31:27]),  // rs3 for FMADD (bits 31:27)
-        .rs1_data (fpu_rs1_data),
-        .rs2_data (fpu_rs2_data),
-        .rs3_data (fpu_rs3_data)
-    );
-
-    // FPU Top-Level Unit
-    fpu_top FPU_Unit (
-        .clk           (clk),
-        .rst_n         (rst_n),
-        .fpu_en        (fpu_en_r),
-        .fpu_op        (fpu_op_w),
-        .fpu_rm        (fpu_rm_w),
-        .fpu_rs1       (fpu_rs1_data),
-        .fpu_rs2       (fpu_rs2_data),
-        .fpu_rs3       (fpu_rs3_data),
-        .fpu_result    (fpu_result_w),
-        .fpu_int_result(fpu_int_result_w),
-        .fpu_done      (fpu_done_w),
-        .fpu_flags     (fpu_flags_w),
-        .fpu_to_int    (fpu_to_int_w)
-    );
-`endif
 
 endmodule

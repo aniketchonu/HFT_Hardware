@@ -3,11 +3,8 @@
 
 module Control(
     input [`OPCODE_WIDTH - 1:0] Opcode,
-    input Branch_Taken,
-    input ID_EX_Jump,
-    input EX_Predict_Taken,
-    input [`PC_WIDTH - 1:0] ID_PC,
-    input [`PC_WIDTH - 1:0] Branch_PC,
+    input Branch_Taken,             // branch in EX is taken
+    input ID_EX_Jump,               // JAL / JALR in EX
     output reg [2:0] Imm_Type,
     output reg [1:0] ALU_op,
     output reg [1:0] WB_sel,
@@ -23,19 +20,14 @@ module Control(
     output reg IF_ID_Flush,
     output ID_EX_Flush_1
 );
+    // HFT Step 3: no branch prediction, so a taken branch or a jump in EX always
+    // throws away the two younger instructions (in IF and ID). The old code skipped
+    // the flush when the instruction in ID happened to be the target, but the PC was
+    // still sent back to the target, so that instruction ran twice (a branch or jump
+    // to the very next instruction executed it twice). Found by directed/branch_next.
+    always @(*) IF_ID_Flush = Branch_Taken || ID_EX_Jump;
+    assign ID_EX_Flush_1 = Branch_Taken || ID_EX_Jump;
 
-    always @(*) begin
-        if(ID_PC == Branch_PC && (Branch_Taken||ID_EX_Jump)) IF_ID_Flush = 0;
-        else begin
-            if(Branch_Taken||ID_EX_Jump) IF_ID_Flush = 1;
-            else if(EX_Predict_Taken) IF_ID_Flush = 1;
-            else IF_ID_Flush = 0;
-        end
-    end
-
-    assign ID_EX_Flush_1 = (ID_PC == Branch_PC && (Branch_Taken || ID_EX_Jump))? 0 :
-                           ((Branch_Taken || ID_EX_Jump) || (EX_Predict_Taken&&~(Branch_Taken||ID_EX_Jump))) ;
-    
     always @(*) begin
         case(Opcode)
         `R_TYPE : begin
@@ -168,46 +160,8 @@ module Control(
             CSR_en = 0;
             WB_sel = 2'd1;  
         end
-        // ── F-Extension (RV32F) ────────────────────────────────
-        `FP_LOAD : begin    // FLW — same address calc as LW, result → fregfile
-            Imm_Type = `I_TYPE_IMM;
-            ALU_op = `ALU_OP_ADD;
-            Reg_w = 0;       // integer RF not written (fregfile handled in CPU)
-            ALU_src1 = 0;
-            ALU_src2 = 1;
-            Mem_w = 0;
-            Mem_r = 1;
-            Branch = 0;
-            Jump = 0;
-            CSR_en = 0;
-            WB_sel = 2'd2;
-        end
-        `FP_STORE : begin   // FSW — same address calc as SW, data from fregfile
-            Imm_Type = `S_TYPE_IMM;
-            ALU_op = `ALU_OP_ADD;
-            Reg_w = 0;
-            ALU_src1 = 0;
-            ALU_src2 = 1;
-            Mem_w = 1;
-            Mem_r = 0;
-            Branch = 0;
-            Jump = 0;
-            CSR_en = 0;
-            WB_sel = 2'd0;
-        end
-        `FP_OP : begin      // F arithmetic: FADD.S, FSUB.S, FMUL.S, etc.
-            Imm_Type = 0;
-            ALU_op = `ALU_OP_ADD;
-            Reg_w = 0;       // int RF write handled dynamically by fpu_to_int
-            ALU_src1 = 0;
-            ALU_src2 = 0;
-            Mem_w = 0;
-            Mem_r = 0;
-            Branch = 0;
-            Jump = 0;
-            CSR_en = 0;
-            WB_sel = 2'd0;
-        end
+        // anything else (including the old RV32F opcodes) does nothing: no register,
+        // memory or PC effect. There are no traps, so an illegal instruction is a nop.
         default: begin
             Imm_Type = 0;
             ALU_op = 0;

@@ -15,6 +15,9 @@ module ALU(
     assign Zero_Flag = (ALU_Result==0);
 
     always @(*) begin
+        // FIX (HFT Step 3): Mul_Result was only assigned in the MUL cases, so
+        // synthesis would build a latch for it. Give it a value on every path.
+        Mul_Result = 64'h0;
         case(ALU_Ctrl_op)
             `ALU_CTRL_ADD   : ALU_Result = Src1 + Src2;
             `ALU_CTRL_SUB   : ALU_Result = Src1 - Src2;
