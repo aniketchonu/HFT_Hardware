@@ -50,7 +50,6 @@ module RISCV_CPU (
     // =========================================================================
     wire [`PC_WIDTH-1:0]    IF_PC;
     wire [`PC_WIDTH-1:0]    ID_PC, EX_PC, PC_Plus_Imm;
-    wire                    IF_ID_w;
     wire [`INSTR_WIDTH-1:0] IF_Instr;
     wire [`INSTR_WIDTH-1:0] ID_Instr;
 
@@ -74,7 +73,7 @@ module RISCV_CPU (
     wire                    ID_Branch, EX_Branch;
     wire                    ID_Jump, EX_Jump;
     wire                    IF_ID_Flush;
-    wire                    ID_EX_Flush, ID_EX_Flush_0, ID_EX_Flush_1;
+    wire                    ID_EX_Flush, ID_EX_Flush_1;
 
     wire [`DATA_WIDTH-1:0]  ID_Imm, EX_Imm, MEM_Imm, WB_Imm;
     wire [`OPCODE_WIDTH-1:0] Opcode;
@@ -169,15 +168,15 @@ module RISCV_CPU (
     // later link value (ra) came out 1 too big. Found by tb_core directed/jal_jalr.
     wire [`PC_WIDTH-1:0] EX_Target = {EX_ALU_Result[`PC_WIDTH-1:1], 1'b0};
 
-    // PC select (HFT Step 3: no branch prediction). Every taken branch or jump is
-    // resolved in EX and costs exactly 2 cycles (the 2 younger instructions are
-    // flushed), so branch timing never depends on history.
+    // PC select (HFT Step 3: no branch prediction; Step 4: no load-use stall).
+    // Every taken branch or jump is resolved in EX and costs exactly 2 cycles (the
+    // 2 younger instructions are flushed). Nothing else ever holds the PC except
+    // a freeze, so an instruction's timing never depends on its neighbours' data.
     wire [`PC_WIDTH-1:0] Next_PC;
     assign Next_PC = (~rst_n)                  ? 32'h0     :
                      (cache_stall)             ? IF_PC     :      // frozen
                      (Branch_Taken || EX_Jump) ? EX_Target :      // taken branch / jump
-                     (IF_ID_w)                 ? IF_PC + 32'd4 :
-                                                 IF_PC;           // load-use stall
+                                                 IF_PC + 32'd4;
 
     // the instruction BRAM reads the address the PC is about to take
     assign imem_raddr = Next_PC;
@@ -227,7 +226,7 @@ module RISCV_CPU (
     IF_ID IF_ID_inst (
         .clk             (clk),
         .rst_n           (rst_n),
-        .IF_ID_w         (IF_ID_w && !cache_stall),
+        .IF_ID_w         (!cache_stall),
         .IF_ID_Flush     (IF_ID_Flush && !cache_stall),
         .IF_PC           (IF_PC),
         .IF_Instr        (IF_Instr),
@@ -272,21 +271,10 @@ module RISCV_CPU (
         .Imm     (ID_Imm)
     );
 
-    Hazard_Unit Hazard_Unit_inst (
-        .Rs1Addr      (ID_Rs1_Addr),
-        .Rs2Addr      (ID_Rs2_Addr),
-        .RdAddr       (EX_Rd_Addr),
-        .EX_Mem_r     (EX_Mem_r),
-        .ID_Mem_w     (ID_Mem_w),
-        .IF_ID_w      (IF_ID_w),
-        .ID_EX_Flush_0(ID_EX_Flush_0)
-    );
-
     ID_EX ID_EX_inst (
         .clk             (clk),
         .rst_n           (rst_n),
         .ID_EX_Flush     (cache_stall ? 1'b0 : ID_EX_Flush),
-        .ID_EX_Stall     (cache_stall ? 1'b1 : ID_EX_Flush_0),
         .ID_EX_Freeze    (cache_stall),
         .ID_ALU_op       (ID_ALU_op),
         .ID_ALU_src1     (ID_ALU_src1),

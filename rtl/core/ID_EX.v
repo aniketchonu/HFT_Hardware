@@ -4,12 +4,9 @@
 module ID_EX(
     input clk,
     input rst_n,
-    // Two separate kill mechanisms:
-    //   ID_EX_Flush = branch misprediction: zero all control signals (clean bubble)
-    //   ID_EX_Stall = load-use hazard: also zero control signals, but the stall
-    //                 is combined here so IF/ID freeze is handled externally
+    // ID_EX_Flush = taken branch / jump in EX: zero all control signals (bubble).
+    // (HFT Step 4: the load-use stall input is gone, see rtl/core/CHANGES.md)
     input ID_EX_Flush,
-    input ID_EX_Stall,
     // Pipeline freeze (cache stall)
     input ID_EX_Freeze,
     // Control Signals Inputs
@@ -58,9 +55,7 @@ module ID_EX(
     output reg [2:0] EX_Funct3,
     output reg EX_CSR_en
 );
-    // Bubble: either flush (branch) or stall (load-use) zeroes all control signals.
-    // A branch flush takes priority — it must override a stall if both fire.
-    wire insert_bubble = ID_EX_Flush || ID_EX_Stall;
+    wire insert_bubble = ID_EX_Flush;
 
     always @(posedge clk) begin
         if(!rst_n) begin
@@ -84,7 +79,7 @@ module ID_EX(
             EX_Funct3 <= 0;
             EX_CSR_en <= 0;
         end
-        else if (!ID_EX_Freeze) begin   // CHANGE THIS: was just "else"
+        else if (!ID_EX_Freeze) begin       // frozen: hold everything
             // Control Signals — zeroed on any bubble
             EX_ALU_op <= insert_bubble ? 0 : ID_ALU_op;
             EX_ALU_src1 <= insert_bubble ? 0 : ID_ALU_src1;
