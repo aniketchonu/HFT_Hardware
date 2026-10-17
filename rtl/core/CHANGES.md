@@ -11,7 +11,7 @@ The processor is a 5-stage RV32IM pipeline. Top module: `RISCV_CPU` in `RISCV_CP
 | caches, AES, bloom filter, fuzzy search, 7-seg, old top level, old MMIO | Not part of the HFT design. Our own memory (Step 2) and MMIO decoder (Step 6) replace them |
 
 `Div_Unit.v` is not connected yet either, but we keep it because Step 5 wires it in.
-`rtl/fpu/` is only here because `RISCV_CPU` still instantiates the FPU; Step 3 removes both.
+The FPU, branch predictor and accelerator CSR counters went in Step 3 (below).
 
 ## Bugs found by tb_core and fixed (Step 1)
 
@@ -54,6 +54,48 @@ Changes in `RISCV_CPU.v`:
 `rtl/mem/dmem_bram.v` also handles a store and a load of the same word on the same
 clock edge: block RAM doesn't promise what the read port returns then, so the module
 patches the newly written bytes into the output itself.
+
+## Step 3: FPU, branch predictor and leftovers out
+
+Goal: nothing left in the core whose timing depends on history, and nothing left
+that the HFT design doesn't use.
+
+| Removed | Notes |
+|---|---|
+| `rtl/fpu/` (8 files), FPU blocks in `RISCV_CPU.v`, `fpu_busy` | was only compiled with `ENABLE_FPU`, which was never defined |
+| FLW / FSW / FP-op decoding in `Control.v` | with the FPU off, FSW still stored the *integer* register; now these opcodes are nops |
+| `BHT.v`, `BTB.v`, `Predict_Taken`, `ID/EX_Predict_Taken`, `Wrong_Target`, `BTB_PC` | prediction was already switched off; now every taken branch/jump costs exactly 2 cycles |
+| `csr_bloom_reject`, `csr_aes_op`, `csr_bloom_insert`, `csr_fuzzy_op` ports | accelerator counters |
+| cache-miss, branch-miss, accelerator and FPU CSRs (`0xB00`-`0xB06`, `0x001`-`0x003`) | `CSR.v` rewritten, see its header |
+| `uart_tx_stall`, `fpu_busy` inputs of `Hazard_Unit` | |
+| FP, BHT/BTB and old CSR defines in `SYSTEM_DEF.vh` | |
+| Zbb | `Zbb_Unit.v` was already left out in Step 1; nothing else used Zbb |
+
+CSRs now: `mstatus` `0x300`, `mtvec` `0x305`, `mepc` `0x341`, `mcause` `0x342` (read/write),
+`cycle` `0xC00` / `mcycle` `0xB00`, `instret` `0xC02` / `minstret` `0xB02` (read only).
+CSR writes are skipped while the pipeline is frozen. No traps are taken.
+
+New PC select (`Next_PC`): reset → 0, frozen → hold, taken branch or jump → `EX_Target`,
+load-use stall → hold, otherwise PC + 4.
+
+### Bugs found and fixed in Step 3
+
+3. **A branch or jump to the very next instruction ran that instruction twice.**
+   `Control.v` skipped the flush when the instruction already in ID was the target
+   (left over from branch prediction), but `Next_PC` still sent the PC back to the
+   target, so it was fetched again. Example: `beq x0, x0, +4` followed by `addi`.
+   Fix: with no prediction, a taken branch or jump always flushes IF/ID and ID/EX.
+   Found by: new `directed/branch_next` (and random programs now jump to the next
+   instruction sometimes).
+
+4. **CSRRWI / CSRRSI / CSRRCI used a register instead of the immediate.**
+   The immediate forms use the 5-bit rs1 field as the value (zimm). The core read the
+   register with that number. Fix: `CSR_W_Data = funct3[2] ? zimm : rs1 value`.
+   Found by: new `directed/csr`.
+
+5. **The ALU had a latch.** `Mul_Result` was only assigned in the MUL cases of a
+   combinational `always`, so synthesis would have built a latch. Found by Verilator lint.
+   Fix: default value at the top of the block.
 
 ## Known gaps (fixed in later steps, the tests already know about them)
 

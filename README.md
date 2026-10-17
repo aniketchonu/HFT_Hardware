@@ -86,7 +86,7 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 - [x] Step 0: folders, shared definitions, Python models, test runner, C build flow
 - [x] Step 1: core in place, unrelated accelerators removed, core tests added (2 core bugs fixed, see `rtl/core/CHANGES.md`)
 - [x] Step 2: caches replaced by block RAM (fixed 1-cycle fetch and load), one `freeze` signal for stalls
-- [ ] Step 3: remove FPU / Zbb / branch predictor
+- [x] Step 3: FPU, branch predictor and accelerator leftovers removed; CSRs trimmed (1 more core bug fixed)
 - [ ] Step 4: fix the hazard unit's false stalls (the load-use stall is no longer needed)
 - [ ] Step 5: connect the 34-cycle divider using `freeze`
 - [ ] Step 6: MMIO decoder + cycle counter

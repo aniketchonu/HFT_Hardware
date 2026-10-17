@@ -64,10 +64,10 @@ The golden models have their own tests too, because a wrong model would make us 
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
 | `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
 | `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
-| `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 10 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load |
-| `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results) |
+| `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 12 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions |
+| `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions and branches/jumps to the next instruction) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program |
-| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 50 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
+| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 52 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
 
@@ -109,9 +109,25 @@ Mutation check (Step 2), each one must fail at least one test, and does:
 | no same-edge write/read patch in `dmem_bram` | dmem_bram, core_directed, core_random, core_freeze |
 | byte lane 2 written with strobe 1 | dmem_bram, core_directed, core_random, core_freeze |
 
+Mutation check (Step 3), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| CSR immediate forms use the register instead of zimm | core_directed, core_random, core_freeze |
+| CSRRS behaves like CSRRW | core_directed, core_random, core_freeze |
+| CSRRC keeps bits instead of clearing them | core_directed, core_random, core_freeze |
+| a jump doesn't flush IF/ID | every core test |
+| a jump doesn't redirect the PC | every core test |
+
 Known gaps:
 - DIV/REM give 0 in the core until Step 5. Random/directed leave them out, and `core_smoke`'s
   expected results come from the ISS with `div_returns_zero = True`.
+- CSRs: only mstatus/mtvec/mepc/mcause are compared. Counter CSRs (cycle, instret) are read
+  in the tests but their values aren't compared, because the ISS counts instructions, not clock
+  cycles. Unknown CSR addresses read 0 in the core but keep their value in the ISS, so tests
+  don't use them.
+- Illegal instructions are nops in the core (no traps); the ISS raises an error. Tests only
+  use legal instructions.
 - Breaking the load-use stall is not caught, because the stall isn't needed any more:
   with the data BRAM read one stage early, forwarding alone delivers load data in time.
   We switched the stall off completely and every core test still passed. Step 4 removes it.
