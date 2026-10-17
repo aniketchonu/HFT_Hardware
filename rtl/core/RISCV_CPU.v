@@ -37,6 +37,8 @@ module RISCV_CPU (
     output wire [31:0] mmio_addr,   // full byte address to MMIO
     output wire [31:0] mmio_wdata,  // write data to MMIO
     input  wire [31:0] mmio_rd_data, // read data from MMIO (combinational, sampled by the core)
+    output wire        mmio_rd_strobe, // the one cycle an MMIO load's data is taken (Step 6):
+                                       // devices with read side effects (UART RX) act on it
     // -- Freeze request from outside (later: multi-cycle divider). While 1, every
     //    pipeline register, the PC and the BRAM read addresses hold still.
     input  wire        ext_freeze,
@@ -452,7 +454,8 @@ module RISCV_CPU (
         end
     end
 
-    assign mmio_stall = mmio_ren && !mmio_got;
+    assign mmio_stall     = mmio_ren && !mmio_got;
+    assign mmio_rd_strobe = mmio_stall;
 
     wire [31:0] ldu_mem_in = (mmio_en && mmio_got) ? mmio_rd_data_r : dmem_rdata;
 
