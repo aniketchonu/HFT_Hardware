@@ -62,11 +62,17 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_iss` | `model/tests/test_iss.py` | ISS matches the RISC-V spec: M-extension corner cases, every ALU op, branches, loads/stores, x0, errors, MMIO, compiled smoke program |
 | `msg_format` | `tb/include/tb_msg_format.v` | Verilog field macros + checksum agree with Python on 2,308 messages (270 with bad checksums) |
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
+| `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
+| `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 10 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program |
+| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 50 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
+
+Since Step 2 the core runs from the real memory modules (`rtl/mem/imem_bram.v`,
+`rtl/mem/dmem_bram.v`), not from a pretend memory in the testbench.
 
 `model/gen_core_vectors.py` builds each program, runs it on the Python ISS, and saves
 the program plus the answer (final registers, final D-BRAM, every MMIO write in order)
@@ -79,9 +85,11 @@ checks all of it. For each program it checks:
 - C4 MMIO writes: same count, same order, same address and data
 - C5 registers x1..x31
 - C6 all 16 KB of D-BRAM
+- C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
 
-The vectors are committed, so you don't need a RISC-V compiler. With one installed,
-the smoke vectors get rebuilt from the C source every run.
+The vectors are committed, so no RISC-V compiler is needed. Running the tests never
+changes them. To recompile the smoke program and remake its answers, run
+`python model/gen_core_vectors.py --rebuild-smoke` (needs a RISC-V compiler).
 
 What these tests found in the core (both fixed, see `rtl/core/CHANGES.md`): a D-BRAM load
 right after an MMIO access got the MMIO data, and JALR didn't clear bit 0 of its target.
@@ -90,11 +98,26 @@ Mutation check (Step 1): undoing either fix fails the tests; breaking MEM→EX
 forwarding on rs2, forwarding x0, or making `lhu` sign-extend all fail. A one-off
 sweep of 400 random programs × 400 instructions (seed 9) also passed.
 
+Mutation check (Step 2), each one must fail at least one test, and does:
+
+| Broken on purpose | Caught by |
+|---|---|
+| load address not held during a freeze | core_freeze |
+| store / MMIO write not blocked during a freeze | core_freeze (C7) |
+| `ext_freeze` ignored by the pipeline | core_freeze |
+| fetch uses the current PC instead of the next one | every core test |
+| no same-edge write/read patch in `dmem_bram` | dmem_bram, core_directed, core_random, core_freeze |
+| byte lane 2 written with strobe 1 | dmem_bram, core_directed, core_random, core_freeze |
+
 Known gaps:
 - DIV/REM give 0 in the core until Step 5. Random/directed leave them out, and `core_smoke`'s
   expected results come from the ISS with `div_returns_zero = True`.
-- The testbench memory answers in the same cycle, so the load-use stall is never really
-  needed and breaking it isn't caught yet. Step 2 (real BRAM, 1-cycle read) fixes that.
+- Breaking the load-use stall is not caught, because the stall isn't needed any more:
+  with the data BRAM read one stage early, forwarding alone delivers load data in time.
+  We switched the stall off completely and every core test still passed. Step 4 removes it.
+- Simulation says nothing about how Vivado maps `imem_bram` / `dmem_bram`. When the
+  top level is synthesized (Step 10), check the utilization report shows them as block
+  RAM (RAMB36), not LUTs.
 
 ## Adding a test
 

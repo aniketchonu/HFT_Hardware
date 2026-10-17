@@ -34,11 +34,34 @@ Both are in `RISCV_CPU.v` and marked with `FIX (HFT Step 1)` comments.
    Fix: `EX_Target = {EX_ALU_Result[31:1], 1'b0}` used for the PC.
    Found by: `directed/jal_jalr` (x9, x12).
 
+## Step 2: caches out, block RAM in, one freeze signal
+
+The core used to sit behind an instruction cache and a data cache. Cache misses
+take a different number of cycles each time, which is exactly what a trading
+engine can't have. Now it runs straight from two block RAMs (`rtl/mem/`), and
+every fetch and every load takes the same time, always.
+
+Changes in `RISCV_CPU.v`:
+
+| What | Before | Now |
+|---|---|---|
+| Fetch address | `imem_addr = PC` (memory had to answer in the same cycle) | `imem_raddr = Next_PC`: the BRAM registers it together with the PC, so its output is the instruction at the PC |
+| Load address | MEM-stage address only | new `dmem_raddr`: the EX-stage address (load data is ready when the load reaches MEM), or the MEM-stage address while frozen so the data stays valid |
+| Stall inputs | `icache_stall`, `dcache_stall`, `icache_miss_pulse`, `dcache_miss_pulse`, `uart_tx_stall` | one `ext_freeze` input (the divider will use it in Step 5) |
+| Freeze | `cache_stall` = cache stalls + MMIO read stall + UART stall | `freeze` = MMIO read stall + `ext_freeze`, also brought out as an output |
+| Writes during a freeze | `dmem_we` / `mmio_wen` stayed high while frozen (a frozen UART write would send the byte many times) | both are 0 while frozen, so each store happens exactly once |
+
+`rtl/mem/dmem_bram.v` also handles a store and a load of the same word on the same
+clock edge: block RAM doesn't promise what the read port returns then, so the module
+patches the newly written bytes into the output itself.
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
 - DIV/DIVU/REM/REMU return 0 (divider not connected). Random/directed tests leave
   them out; `core_smoke` expects 0 from them (ISS switch `div_returns_zero`). Step 5.
-- The testbench memory answers in the same cycle (like a cache hit). With that, the
-  hazard unit's load-use stall is never actually needed, so a broken load-use stall
-  would still pass. Step 2 puts real (1-cycle) BRAM behind the core and this becomes
-  testable.
+- **The load-use stall is not needed any more.** The data BRAM is read one stage
+  early, so load data is ready at the start of MEM and the normal MEM->EX forwarding
+  delivers it in time. We checked: with the load-use stall switched off completely,
+  every core test (including the freeze test) still passes, and `directed/load_use`
+  goes from 123 to 98 cycles. Removing it (and checking that 50 MHz timing still
+  holds) is part of Step 4.
