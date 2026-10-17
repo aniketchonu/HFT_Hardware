@@ -103,6 +103,7 @@ class RunResult:
     mmio_writes: list = field(default_factory=list)   # (addr, value, size)
     taken: int = 0                 # taken branches + JAL + JALR (for the core's cycle count)
     mmio_reads: int = 0            # MMIO loads (each freezes the core for 1 cycle)
+    divs: int = 0                  # DIV/DIVU/REM/REMU (each freezes the core for 33 cycles)
     regs: list = field(default_factory=list)
 
 
@@ -122,11 +123,6 @@ class ISS:
         self.instret = 0
         self.result = RunResult()
         self.mmio_read_hook = None     # optional fn(addr) -> value, for device tests
-        # KNOWN GAP in our core until Step 5: its divider is not connected yet, so
-        # DIV/DIVU/REM/REMU give 0. Only the core_smoke test turns this on, so it can
-        # still check everything else in the C program. Step 5 connects the divider
-        # and deletes this switch.
-        self.div_returns_zero = False
 
     @classmethod
     def from_hex(cls, imem_hex, dmem_hex=None):
@@ -256,7 +252,9 @@ class ISS:
             self.wr(rd, v)
         elif op == 0x33:                                   # OP and M
             if f7 == 1:
-                v = 0 if (f3 >= 4 and self.div_returns_zero) else mul_ops(f3, a, b)
+                v = mul_ops(f3, a, b)
+                if f3 >= 4:
+                    self.result.divs += 1                  # DIV/DIVU/REM/REMU: fixed extra cycles in the core
             elif f7 in (0, 0x20):
                 sh = b & 31
                 v = {(0, 0): a + b, (0, 0x20): a - b, (1, 0): a << sh, (2, 0): int(s32(a) < s32(b)),

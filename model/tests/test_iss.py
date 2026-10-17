@@ -184,17 +184,6 @@ def test_uart_and_exit():
 
 
 # ---------- 7. helpers used by the core tests ----------
-def test_div_returns_zero_switch():
-    """the switch that copies the core's not-yet-connected divider: only DIV/DIVU/REM/REMU change"""
-    prog = li(1, 100) + li(2, 7) + [R(1, 2, 1, 4, 3), R(1, 2, 1, 6, 4), R(1, 2, 1, 0, 5)]   # div, rem, mul
-    normal = run(prog)
-    check_eq((normal.x[3], normal.x[4], normal.x[5]), (14, 2, 700), "spec results")
-    iss = ISS(prog + [EBREAK])
-    iss.div_returns_zero = True
-    iss.run(100)
-    check_eq((iss.x[3], iss.x[4], iss.x[5]), (0, 0, 700), "switch on: divide gives 0, mul unchanged")
-
-
 def test_hex_files_with_address_jump(tmp=ROOT / "build/test_hex"):
     """write_hex leaves out trailing zeros and ends with '@last 0'; load_hex_words reads it back"""
     from rv32_asm import write_hex
@@ -209,16 +198,19 @@ def test_hex_files_with_address_jump(tmp=ROOT / "build/test_hex"):
 
 
 def test_timing_counters():
-    """taken branches/jumps and MMIO reads are counted (they feed the core's timing model)"""
+    """taken branches/jumps, MMIO reads and divides are counted (they feed the core's timing model)"""
     prog = li(1, H.ADDR_SYS) + [
         B(8, 0, 0, 0),            # beq x0,x0,+8  taken
         I(1, 0, 0, 5),            #   skipped
         B(8, 1, 0, 0),            # beq x0,x1     not taken
         J(4, 0),                  # jal x0,+4     taken (target = next)
         I(4, 1, 2, 6, 0x03),      # lw x6, 4(x1)  MMIO read (SYS_ID)
+        R(1, 1, 1, 4, 7),         # div x7, x1, x1
+        R(1, 1, 1, 7, 8),         # remu
+        R(1, 1, 1, 0, 9),         # mul (not a divide)
     ]
     r = ISS(prog + [EBREAK]).run(100)
-    check_eq((r.taken, r.mmio_reads), (2, 1), "taken, mmio_reads")
+    check_eq((r.taken, r.mmio_reads, r.divs), (2, 1, 2), "taken, mmio_reads, divs")
 
 
 # ---------- 8. compiled program ----------

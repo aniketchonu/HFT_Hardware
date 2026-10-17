@@ -24,9 +24,9 @@ Suites:
               --rebuild-smoke recompiles it (needs a RISC-V compiler).
     all       directed + random together (the freeze test runs this one)
 
-DIV/DIVU/REM/REMU are left out of directed/random until Step 5 connects the
-divider (the core returns 0 for them until then). The smoke suite does divide, so its expected
-results come from the ISS with div_returns_zero = True. See docs/VERIFICATION.md.
+The expected answers always come from the ISS. For smoke, the saved program
+(imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
+when the timing model or the ISS changes, without recompiling anything.
 """
 import argparse
 import random
@@ -59,17 +59,20 @@ NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 # ---- the core's timing model (Step 4) ----
 # With no caches, no branch prediction and no load-use stall, the core's cycle count is
 # fully decided by the instruction stream:
-#   cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads) + PIPE_FILL
+#   cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
+#            + 33 x (DIV/DIVU/REM/REMU) + PIPE_FILL
 # measured from reset release to the cycle the SYS_EXIT store is in MEM.
 # tb_core.v checks this exactly for every program (check C8).
 PIPE_FILL = 3
 TAKEN_PENALTY = 2
 MMIO_READ_PENALTY = 1
+DIV_PENALTY = 33          # a divide sits in EX for 34 cycles (Step 5)
 
 
 def core_cycles(r):
     """exact cycle count the core must take for an ISS RunResult"""
-    return r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + PIPE_FILL
+    return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads
+            + DIV_PENALTY * r.divs + PIPE_FILL)
 
 
 def prologue():
@@ -84,10 +87,9 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), div_returns_zero=False, max_steps=200_000):
+def emit(name, prog, dmem=(), max_steps=200_000):
     """run prog on the ISS and write the vector folder. Returns the cycle limit."""
     iss = ISS(prog, dmem)
-    iss.div_returns_zero = div_returns_zero
     r = iss.run(max_steps)
     if r.reason != "exit":
         raise SystemExit(f"{name}: the ISS stopped with '{r.reason}' instead of SYS_EXIT - generator bug")
@@ -102,15 +104,15 @@ def emit(name, prog, dmem=(), div_returns_zero=False, max_steps=200_000):
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
     write_cycles(d, r)
-    # a 5-stage pipeline needs at most ~4 cycles per instruction even in the worst case here
-    return 10 * r.steps + 200
+    return 2 * core_cycles(r) + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
 def write_cycles(d, r):
     with open(d / "exp_cycles.txt", "w") as f:
         f.write(f"{core_cycles(r)}\n")
         f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
-                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {PIPE_FILL} pipeline fill\n")
+                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {DIV_PENALTY} x {r.divs} divides"
+                f" + {PIPE_FILL} pipeline fill\n")
 
 
 def write_list(suite, entries):
@@ -299,6 +301,34 @@ def csr(addr, f3, rd, rs1_or_zimm):
     return I(addr, rs1_or_zimm, f3, rd, 0x73)
 
 
+def d_div():
+    """DIV/DIVU/REM/REMU: spec corner cases, operands that were just computed or
+    loaded, results used right away, divides back to back and next to MMIO reads,
+    stores and branches"""
+    INT_MIN, M1 = 0x80000000, 0xFFFFFFFF
+    cases = [(100, 7), (0xFFFFFF9C, 7), (100, 0xFFFFFFF9), (0xFFFFFF9C, 0xFFFFFFF9),   # 100/7 with signs
+             (5, 0), (0xFFFFFFFB, 0), (0, 0),                                       # divide by zero
+             (INT_MIN, M1), (INT_MIN, 1), (INT_MIN, INT_MIN), (M1, M1), (M1, 1),    # overflow / extremes
+             (0x7FFFFFFF, 2), (1, 0x7FFFFFFF), (12345678, 1000), (0xDEADBEEF, 0x1234)]
+    p = prologue()
+    k = 0
+    for a, b in cases:
+        p += li(1, a) + li(2, b)
+        for op in ("div", "divu", "rem", "remu"):
+            p += [r_op(op, 3, 1, 2), store("sw", 3, DBASE, 4 * k)]   # result stored right away
+            k += 1
+    p += li(4, 1000) + [i_op("addi", 5, 0, 7)]
+    p += [r_op("div", 6, 4, 5), r_op("rem", 7, 4, 5), r_op("divu", 8, 6, 7)]      # back to back, chained
+    p += [r_op("add", 9, 4, 5), r_op("div", 10, 9, 5)]                             # operand from previous instr
+    p += [load("lw", 11, DBASE, 0), r_op("divu", 12, 11, 5)]                       # operand from a load
+    p += [r_op("rem", 13, 4, 5), branch("bne", 13, 0, 8), i_op("addi", 14, 0, 1)]  # branch on the result
+    p += [load("lw", 15, MMIO, ID_OFF), r_op("remu", 16, 15, 5)]                   # MMIO read then divide
+    p += [r_op("div", 17, 4, 5), load("lw", 18, MMIO, ID_OFF)]                     # divide then MMIO read
+    p += [r_op("div", 19, 4, 5), store("sb", 19, MMIO, TX_OFF)]                    # divide then UART write
+    p += [r_op("div", 0, 4, 5), r_op("add", 20, 0, 0)]                             # divide into x0
+    return p + epilogue(16), []
+
+
 def d_branch_next():
     """taken branches / jumps whose target is the very next instruction: that
     instruction must run exactly once (the old flush logic ran it twice)"""
@@ -338,7 +368,7 @@ def d_csr():
 DIRECTED = [("load_use", d_load_use), ("forwarding", d_forwarding), ("branch_flush", d_branch_flush),
             ("jal_jalr", d_jal_jalr), ("x0", d_x0), ("byte_half", d_byte_half), ("mul", d_mul),
             ("mmio", d_mmio), ("store_load", d_store_load), ("loop", d_loop),
-            ("branch_next", d_branch_next), ("csr", d_csr)]
+            ("branch_next", d_branch_next), ("csr", d_csr), ("div", d_div)]
 
 
 # ============================================================================
@@ -375,6 +405,8 @@ class RandomProgram:
         rng, k = self.rng, self.rng.random()
         a, b = self.rs(), self.rs()          # sources first, so they come from EARLIER instructions
         if k < 0.30:
+            if rng.random() < 0.08:                    # divides: rare (each one costs 34 cycles)
+                return [r_op(rng.choice(["div", "divu", "rem", "remu"]), self.rd(), a, b)]
             return [r_op(rng.choice(NO_DIV), self.rd(), a, b)]
         if k < 0.50:
             if rng.random() < 0.3:
@@ -462,12 +494,12 @@ def smoke(rebuild):
     --rebuild-smoke (needs a RISC-V compiler), or when none are saved yet."""
     have = (OUT / "smoke" / "imem.hex").exists() and (OUT / "smoke.lst").exists()
     if have and not rebuild:
-        print("smoke: using the saved vectors in tb/vectors/core/smoke (--rebuild-smoke to remake)")
-        if not (OUT / "smoke" / "exp_cycles.txt").exists():      # added in Step 4: make it from the saved program
-            iss = ISS(load_hex_words(OUT / "smoke" / "imem.hex"), load_hex_words(OUT / "smoke" / "dmem.hex"))
-            iss.div_returns_zero = True
-            write_cycles(OUT / "smoke", iss.run(5_000_000))
-            print("smoke: added exp_cycles.txt")
+        # same program, answers re-made by the ISS (no compiler needed)
+        prog = load_hex_words(OUT / "smoke" / "imem.hex")
+        dmem = load_hex_words(OUT / "smoke" / "dmem.hex")
+        limit = emit("smoke", prog, dmem, max_steps=5_000_000)
+        write_list("smoke", [("smoke", limit)])
+        print("smoke: saved program, answers re-made by the ISS (--rebuild-smoke to recompile)")
         return
     build = ROOT / "build/smoke"
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,
@@ -481,7 +513,7 @@ def smoke(rebuild):
         return
     prog = load_hex_words(build / "imem.hex")
     dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
-    limit = emit("smoke", prog, dmem, div_returns_zero=True, max_steps=5_000_000)
+    limit = emit("smoke", prog, dmem, max_steps=5_000_000)
     write_list("smoke", [("smoke", limit)])
     print("smoke: rebuilt from sw/programs/smoke")
 

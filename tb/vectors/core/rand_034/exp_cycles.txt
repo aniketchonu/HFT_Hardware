@@ -1,2 +1,2 @@
-456
-# 360 instructions + 2 x 42 taken branches/jumps + 1 x 9 MMIO reads + 3 pipeline fill
+550
+# 338 instructions + 2 x 34 taken branches/jumps + 1 x 9 MMIO reads + 33 x 4 divides + 3 pipeline fill
