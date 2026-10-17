@@ -51,7 +51,16 @@ set_property top_lib xil_defaultlib [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_dmem_bram]
 
-# core_directed: core vs ISS: 12 hand-written programs (load-use, forwarding, flush, branch to next, x0, MMIO, CSR...)
+# div_unit: divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random
+create_fileset -simset sim_div_unit
+add_files -fileset sim_div_unit [file join $root tb/core/tb_div_unit.v]
+set_property include_dirs $inc [get_filesets sim_div_unit]
+set_property top tb_div_unit [get_filesets sim_div_unit]
+set_property top_lib xil_defaultlib [get_filesets sim_div_unit]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_div_unit]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_div_unit]
+
+# core_directed: core vs ISS: 13 hand-written programs (load-use, forwarding, flush, branch to next, x0, MMIO, CSR, divide...)
 create_fileset -simset sim_core_directed
 add_files -fileset sim_core_directed [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_directed]
@@ -69,7 +78,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_random]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_random]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=random" -objects [get_filesets sim_core_random]
 
-# core_smoke: core vs ISS: the compiled C smoke program (divide gives 0 until Step 5)
+# core_smoke: core vs ISS: the compiled C smoke program (incl. every DIV/REM corner case), exact cycle count
 create_fileset -simset sim_core_smoke
 add_files -fileset sim_core_smoke [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_smoke]
@@ -78,7 +87,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=smoke" -objects [get_filesets sim_core_smoke]
 
-# core_freeze: core vs ISS: all 52 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
+# core_freeze: core vs ISS: all 53 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
 create_fileset -simset sim_core_freeze
 add_files -fileset sim_core_freeze [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_freeze]
