@@ -10,7 +10,7 @@ The processor is a 5-stage RV32IM pipeline. Top module: `RISCV_CPU` in `RISCV_CP
 | `RAS_Unit.v` | Not used by `RISCV_CPU` |
 | caches, AES, bloom filter, fuzzy search, 7-seg, old top level, old MMIO | Not part of the HFT design. Our own memory (Step 2) and MMIO decoder (Step 6) replace them |
 
-`Div_Unit.v` is not connected yet either, but we keep it because Step 5 wires it in.
+`Div_Unit.v` was not connected yet; Step 5 rewrote and connected it (below).
 The FPU, branch predictor and accelerator CSR counters went in Step 3 (below).
 
 ## Bugs found by tb_core and fixed (Step 1)
@@ -136,9 +136,57 @@ computes it from the ISS (which now counts taken branches/jumps and MMIO reads) 
 `tb_core.v` checks it exactly for every program (check C8). It held for all 53 programs.
 Step 5 adds a fixed cost per divide.
 
+## Step 5: divider connected, every divide takes exactly 34 cycles
+
+**`Div_Unit.v` rewritten** (module `div_unit`). The old one finished divide-by-zero and
+INT_MIN/-1 in 2 cycles and everything else in ~35, so the time depended on the data. The new
+one always does the same 32 shift-and-subtract steps; the spec corner cases come out of the
+same datapath (for x/0 the quotient sign fix is switched off, giving -1; INT_MIN/-1 is just
+0x80000000 / 1 with a positive sign). Ports: `start`, `ack`, `op` (= funct3[1:0]), `dividend`,
+`divisor`, `running`, `done`, `result`.
+
+    cycle 0       start: operands loaded (absolute values for signed ops)
+    cycles 1-32   one quotient bit per cycle
+    cycle 33      done = 1, result valid, held until ack
+
+**In `RISCV_CPU.v`:**
+
+| Signal | Meaning |
+|---|---|
+| `EX_is_div` | the instruction in EX is DIV/DIVU/REM/REMU (from `ALU_Ctrl_op`) |
+| `div_stall` | `EX_is_div && !div_done`: part of `freeze`, holds the whole pipeline |
+| `other_freeze` | `mmio_stall || ext_freeze` |
+| `start` | `EX_is_div && !div_running && !other_freeze`: a divide only starts once nothing else is freezing, so costs simply add up |
+| `ack` | `div_done && !other_freeze`: the divide leaves EX this cycle |
+| `EX_ALU_Result` | now also selects `div_result` for divides; forwarding works as for any ALU result |
+
+`freeze = mmio_stall || ext_freeze || div_stall`. Operands are taken from the forwarding muxes
+on the start cycle, so a divide can use a value computed or loaded by the instruction right
+before it.
+
+### Bug found and fixed in Step 5
+
+6. **An MMIO load could stall more than once.** The old MMIO stall flag toggled every cycle
+   (`mmio_stall_r <= mmio_ren && !mmio_stall_r`). If something else froze the pipeline while an
+   MMIO load sat in MEM (a divide in EX, or `ext_freeze`), the load stalled again every other
+   cycle, and the run took 1-2 cycles more than the timing model. Results were still right, so
+   only the exact cycle check (C8) could see it: it failed on `directed/div` and `rand_005`.
+   Fix: `mmio_got` remembers that this load already captured its data, so `mmio_stall =
+   mmio_ren && !mmio_got` fires exactly once per MMIO load. This also replaces the Step 1 fix
+   (`mmio_en_r`): the load unit uses the registered MMIO data only when `mmio_en && mmio_got`.
+
+**Timing formula now:**
+
+    cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
+             + 33 x (DIV/DIVU/REM/REMU) + 3
+
+Checked to the cycle for all 54 programs (13 directed, 40 random, smoke).
+The compiled smoke program now passes all its divide checks on the core: 17,337 cycles
+(14,467 instructions, 12 divides).
+
+The ISS switch `div_returns_zero` is gone; the ISS now counts divides (`RunResult.divs`).
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
-- DIV/DIVU/REM/REMU return 0 (divider not connected). Random/directed tests leave
-  them out; `core_smoke` expects 0 from them (ISS switch `div_returns_zero`). Step 5.
 - 50 MHz timing is not checked yet (Step 10). The longest paths are expected to be
   the multipliers and the load-data → forward → ALU → BRAM address path.

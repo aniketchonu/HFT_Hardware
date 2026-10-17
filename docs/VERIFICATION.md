@@ -64,10 +64,11 @@ The golden models have their own tests too, because a wrong model would make us 
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
 | `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
 | `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
-| `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 12 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions |
-| `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions and branches/jumps to the next instruction) |
-| `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program |
-| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 52 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
+| `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
+| `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
+| `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
+| `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
+| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
 
@@ -87,13 +88,15 @@ checks all of it. For each program it checks:
 - C6 all 16 KB of D-BRAM
 - C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
 - C8 (without random freezes) the program takes **exactly** the number of cycles the timing
-  model predicts: instructions + 2 per taken branch/jump + 1 per MMIO read + 3. The Python
+  model predicts: instructions + 2 per taken branch/jump + 1 per MMIO read + 33 per divide + 3. The Python
   side writes the number to `exp_cycles.txt`. One stray stall cycle anywhere fails the test,
   so this is what backs up the claim that the core's timing is fixed and predictable.
 
-The vectors are committed, so no RISC-V compiler is needed. Running the tests never
-changes them. To recompile the smoke program and remake its answers, run
-`python model/gen_core_vectors.py --rebuild-smoke` (needs a RISC-V compiler).
+The vectors are committed, so no RISC-V compiler is needed. The smoke program itself
+(`imem.hex`, `dmem.hex`) is kept as it is; its expected answers are re-made by the ISS on
+every run, so they follow changes to the ISS or the timing model without recompiling.
+To recompile the C source, run `python model/gen_core_vectors.py --rebuild-smoke`
+(needs a RISC-V compiler).
 
 What these tests found in the core (both fixed, see `rtl/core/CHANGES.md`): a D-BRAM load
 right after an MMIO access got the MMIO data, and JALR didn't clear bit 0 of its target.
@@ -126,9 +129,22 @@ Mutation check (Step 3), each one fails at least one test:
 Mutation check (Step 4): putting the load-use stall back makes C8 fail in core_directed,
 core_random and core_smoke (the results are still right, but the cycle counts are not).
 
+Mutation check (Step 5), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| signed x/0 gets its sign flipped | div_unit, core_directed, core_random, core_freeze |
+| divider says done one cycle early | div_unit and every core test |
+| divider takes one step too many (34 cycles) | div_unit and every core test (C8) |
+| divide starts during an MMIO stall (costs overlap) | core_directed, core_random (C8), core_freeze |
+| divide result not sent to the register file | every core test |
+| MMIO load behind a divide skips its stall cycle | core_directed, core_random (C8) |
+
+Not caught: if the divider took its result away while an outside freeze is still on, it
+would quietly divide again (same operands, same answer, only slower). Only the random freeze
+test can produce that situation, and it doesn't check cycle counts.
+
 Known gaps:
-- DIV/REM give 0 in the core until Step 5. Random/directed leave them out, and `core_smoke`'s
-  expected results come from the ISS with `div_returns_zero = True`.
 - CSRs: only mstatus/mtvec/mepc/mcause are compared. Counter CSRs (cycle, instret) are read
   in the tests but their values aren't compared, because the ISS counts instructions, not clock
   cycles. Unknown CSR addresses read 0 in the core but keep their value in the ISS, so tests

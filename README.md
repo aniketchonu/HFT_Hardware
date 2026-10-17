@@ -88,7 +88,7 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 - [x] Step 2: caches replaced by block RAM (fixed 1-cycle fetch and load), one `freeze` signal for stalls
 - [x] Step 3: FPU, branch predictor and accelerator leftovers removed; CSRs trimmed (1 more core bug fixed)
 - [x] Step 4: hazard unit removed (no load-use stall); exact cycle-count check against a timing model
-- [ ] Step 5: connect the 34-cycle divider using `freeze`
+- [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [ ] Step 6: MMIO decoder + cycle counter
 - [ ] Step 7: the 5 C benchmarks
 - [ ] Step 8: feed memory + message parser

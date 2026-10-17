@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 4 done, Step 5 next.
+Last updated: Step 5 done, Step 6 next.
 
 ---
 
@@ -63,8 +63,8 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 2 | caches → block RAM (1-cycle fetch/load), one `freeze` signal | done |
 | 3 | FPU, branch predictor, accelerator leftovers out; CSRs trimmed (3 bugs fixed) | done |
 | 4 | hazard unit / load-use stall removed; exact cycle-count check (C8) | done |
-| 5 | connect the existing **radix-2 ~34-cycle** `Div_Unit.v` using `ext_freeze` | next |
-| 6 | MMIO decoder + cycle counter + UART on the core | |
+| 5 | radix-2 divider connected: every divide sits in EX exactly **34 cycles** (+33); MMIO stall once per load (1 bug fixed) | done |
+| 6 | MMIO decoder + cycle counter + UART on the core | next |
 | 6b | **early board check**: core + memories + UART on the board running smoke | |
 | 7 | the 5 C benchmarks + small C library (`memcpy`, `memset`, `strlen`, tiny `printf`, link `-lgcc`) | |
 | 8 | feed BRAM (1024 x 64) + message parser | |
@@ -74,20 +74,21 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
 
-## 5. The base core today (after Step 4)
+## 5. The base core today (after Step 5)
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
 - I-BRAM 16 KB at 0x0000_0000, D-BRAM 16 KB at 0x0001_0000 (`rtl/mem/`), 1-cycle read.
-- One freeze: `freeze = mmio_stall | ext_freeze`. Stores and MMIO writes are blocked while frozen.
+- One freeze: `freeze = mmio_stall | ext_freeze | div_stall`. Stores and MMIO writes are blocked while frozen.
+- Divider (`Div_Unit.v`): radix-2, fixed 34 cycles in EX for every DIV/DIVU/REM/REMU, all spec corner cases.
+- An MMIO load freezes the pipeline for exactly 1 cycle (once), to register the device data.
 - CSRs: mstatus, mtvec, mepc, mcause (RW); cycle/mcycle, instret/minstret (RO). No traps.
-- Illegal instructions do nothing (no trap). DIV/REM return 0 until Step 5.
+- Illegal instructions do nothing (no trap).
 - **Timing formula** (checked to the cycle by `tb_core.v` C8):
 
-      cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads) + 3
-
-  Step 5 adds a fixed cost per divide.
-- Bugs found and fixed so far: see `rtl/core/CHANGES.md` (5 so far).
+      cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
+               + 33 x (DIV/DIVU/REM/REMU) + 3
+- Bugs found and fixed so far: see `rtl/core/CHANGES.md` (6 so far).
 
 ## 6. Fixed formats (master copy: `rtl/include/`)
 
