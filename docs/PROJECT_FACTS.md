@@ -1,0 +1,133 @@
+# Project facts (single source of truth)
+
+Read this before starting any step. If code, chat or another doc disagrees with this file,
+this file wins until someone updates it on purpose. Update it at the end of every step, in
+the same commits as the code.
+
+Last updated: Step 4 done, Step 5 next.
+
+---
+
+## 1. What we are building
+
+A trading processor on the **Nexys A7-100T** (Artix-7, ~63,400 LUTs, 240 DSPs, 135 BRAM36).
+Market messages come in, hardware order books track bids and asks, and RISC-V cores decide
+to buy or sell. Every path has a fixed, known number of clock cycles.
+
+- One clock: 100 MHz board clock ÷ 2 → **50 MHz** (20 ns). Reset: CPU_RESETN button → 2-FF synchroniser.
+- Full design: `docs/` design PDF (Three-Lane Heterogeneous Design).
+
+## 2. Phases (from the design PDF)
+
+Each phase ends with a working system. If time runs out we present the last finished phase.
+
+| Phase | What | Working result |
+|---|---|---|
+| **0. Base** (current, Steps 0-11 below) | one 5-stage core cleaned up, divider with freeze, parser, one 8-level order book | one core trading one stock |
+| 1. Three lanes, same parts | classifier, dispatcher, 3 FIFOs (8 msgs each), order book x3, 3 copies of the core, 3-way arbiter, mailbox, output merger | three lanes in parallel |
+| 2. Lane hardware | EMA + mean reversion (L), history buffer + MAC + momentum (M), jump detector + extended risk (H), book depths 16/8/4 | three hardware strategies |
+| 3. Core specialisation | `ema` instructions in core L (divider removed), `mac` instructions + radix-4 divider in core M, core H swapped to 3-stage with interrupts | three different cores |
+| 4. Measure and demo | perf counters, per-lane latency, UART RX live feed (if time), final regression | numbers + live demo |
+
+Fallback order if short on time: drop UART RX live feed → radix-4 divider → interrupts (core H polls).
+
+## 3. The three lanes (Phases 1-3)
+
+Stocks are split **by symbol, never by price** (an order book must hold all orders of one stock).
+The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 01 M, 10 H, 11 ignore.
+
+| | Lane L (low volatility) | Lane M (mid volatility) | Lane H (high volatility) |
+|---|---|---|---|
+| Strategy | mean reversion: mid vs EMA ± margin | momentum: slope of last 16 mids vs threshold | trade only on wide spread; on a jump, cool down |
+| Order book depth | **16** levels per side | **8** | **4** |
+| Special hardware | EMA unit: `avg += (mid - avg) >>> k`, 1 cycle | 16-entry history buffer + MAC unit (DSP48) + slope FSM (~16 cycles) | price-jump detector: \|mid - prev\| > T → IRQ + cooldown |
+| Risk | basic (position limit) | basic (position limit) | extended, 5 rules in 1 cycle: position, max order size, price band, rate limit (token bucket), kill switch |
+| Core | **5-stage** RV32IM | **5-stage** RV32IM | **3-stage** RV32IM (based on our Lab 5B design) |
+| Custom instructions | `ema.upd rd, rs1`, `ema.rd rd` (custom-0, funct3 000/001) | `mac.clr`, `mac rs1, rs2`, `mac.rd rd` (custom-1, funct3 000/001/010) | `mret` + CSRs mstatus.MIE, mie, mtvec, mepc, mcause |
+| Divider | **none** (shifts instead) | **radix-4, ~17 cycles** | standard radix-2, ~34 cycles |
+| Multiplier | MUL kept (1 cycle, DSP) | MUL kept | MUL kept |
+
+Shared: 3-way arbiter (fixed priority **H > L > M**, losing core freezes 1 cycle), shared D-BRAM,
+mailbox with KILL broadcast, cycle + per-lane latency counters, output merger → UART TX, LEDs per lane.
+
+Why core H is 3-stage: its code is short and branch-heavy; at the same 50 MHz a shorter pipeline loses
+fewer cycles per taken branch and per interrupt. Lanes L/M run mostly straight-line maths, where the
+branch saving is small. To be backed by measurements (cycle counts on both cores, fmax from synthesis).
+
+## 4. Phase 0 steps (where we are)
+
+| Step | What | Status |
+|---|---|---|
+| 0 | folders, shared definitions, Python models, test runner, C build flow | done |
+| 1 | core into `rtl/core`, accelerators out, core vs ISS tests (2 bugs fixed) | done |
+| 2 | caches → block RAM (1-cycle fetch/load), one `freeze` signal | done |
+| 3 | FPU, branch predictor, accelerator leftovers out; CSRs trimmed (3 bugs fixed) | done |
+| 4 | hazard unit / load-use stall removed; exact cycle-count check (C8) | done |
+| 5 | connect the existing **radix-2 ~34-cycle** `Div_Unit.v` using `ext_freeze` | next |
+| 6 | MMIO decoder + cycle counter + UART on the core | |
+| 6b | **early board check**: core + memories + UART on the board running smoke | |
+| 7 | the 5 C benchmarks + small C library (`memcpy`, `memset`, `strlen`, tiny `printf`, link `-lgcc`) | |
+| 8 | feed BRAM (1024 x 64) + message parser | |
+| 9 | order book `#(DEPTH)` (8 for Phase 0) | |
+| 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | |
+| 11 | on the board | |
+
+**We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
+
+## 5. The base core today (after Step 4)
+
+- 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
+- No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
+- I-BRAM 16 KB at 0x0000_0000, D-BRAM 16 KB at 0x0001_0000 (`rtl/mem/`), 1-cycle read.
+- One freeze: `freeze = mmio_stall | ext_freeze`. Stores and MMIO writes are blocked while frozen.
+- CSRs: mstatus, mtvec, mepc, mcause (RW); cycle/mcycle, instret/minstret (RO). No traps.
+- Illegal instructions do nothing (no trap). DIV/REM return 0 until Step 5.
+- **Timing formula** (checked to the cycle by `tb_core.v` C8):
+
+      cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads) + 3
+
+  Step 5 adds a fixed cost per divide.
+- Bugs found and fixed so far: see `rtl/core/CHANGES.md` (5 so far).
+
+## 6. Fixed formats (master copy: `rtl/include/`)
+
+64-bit message: `[63:62]` type (00 add, 01 cancel, 10 trade, 11 reserved), `[61]` side (0 bid, 1 ask),
+`[60:56]` symbol, `[55:40]` order id, `[39:24]` price (ticks), `[23:8]` quantity, `[7:0]` checksum = XOR of bytes 7..1.
+
+Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 lane L/M/H, F perf).
+
+| Address | What |
+|---|---|
+| 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 busy, bit1 rx valid), +8 RX |
+| 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out |
+| 0xF000_0050 | mailbox |
+| 0xF000_0060 | classifier table |
+| 0xF000_0070 | feed control: +0 start, +4 count, +8 status |
+| 0xF000_00F0 | system: +0 EXIT (W), +4 ID = 0x48465433 |
+| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 status, +4 bid, +8 ask, +C depth, +10 indicator, +20 config, +30 risk, +3C signal |
+| 0xF000_0F00 | performance counters |
+
+## 7. Decisions (and why)
+
+| Decision | Why |
+|---|---|
+| No floating point anywhere | prices are integer ticks; fixed-point is exact and fixed-latency; soft-float is slow and data-dependent |
+| No caches, no branch prediction | they make latency depend on history; we want latency you can compute on paper |
+| Load-use stall removed | D-BRAM read one stage early, forwarding covers it; no new timing path |
+| No full C standard library | 16 KB I-BRAM; own small library instead (Step 7) |
+| Split lanes by symbol, not price | one stock's book must stay in one place |
+| Classes fixed at start-up | moving a live order book between lanes is slow and error-prone |
+
+## 8. Working rules
+
+- Verilog-2001 only. C89 style (variables at top of block, no `for (int ...)`, `__inline__`), build uses `-std=gnu99`.
+- Every module gets a self-checking testbench (prints TEST PASSED / TEST FAILED), an entry in
+  `scripts/run_tests.py`, and a mutation check (break it on purpose, a test must fail).
+- Golden models in Python (`model/`); hardware is compared against them, never against "looks right".
+- Tests run in Vivado XSim or Icarus (`python scripts/run_tests.py [--sim iverilog]`). All must pass before a push.
+- Commits: 3-5 grouped commits per step (hardware, tests, docs), delivered as a zip + `commit_stepN.sh`.
+- Repo: github.com/aniketchonu/HFT_Hardware, local copy `D:\SI_git` (WSL: `/mnt/d/SI_git`).
+- Docs in plain, simple English. README written for an outside reader.
+- Don't mention where the base core came from. No AI attribution lines in commits.
+- Explain what will change before changing it.
+- Update `docs/Implementation_Notes.pdf` and this file at the end of every step.
