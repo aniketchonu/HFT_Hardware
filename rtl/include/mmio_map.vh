@@ -45,8 +45,8 @@
 // ---- register offsets ----
 // UART
 `define UART_TX_OFF        8'h00   // W: byte to send
-`define UART_STATUS_OFF    8'h04   // R: bit0 tx_busy, bit1 rx_valid
-`define UART_RX_OFF        8'h08   // R: received byte (clears rx_valid)
+`define UART_STATUS_OFF    8'h04   // R: bit0 TX queue full, bit1 rx byte waiting, bit2 TX idle, bit3 rx overrun
+`define UART_RX_OFF        8'h08   // R: received byte (clears bit1 and bit3)
 // cycle counter
 `define CYCLE_LO_OFF       8'h00   // R: count[31:0]   W: any value clears
 `define CYCLE_HI_OFF       8'h04   // R: count[63:32]  (latched when LO is read)
