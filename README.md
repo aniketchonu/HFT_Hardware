@@ -17,8 +17,8 @@ rtl/feed/      feed memory, message parser (later: classifier, dispatcher)
 rtl/orderbook/ order book
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
-rtl/mmio/      address decoder, cycle counter, mailbox
-rtl/top/       top-level designs for the board
+rtl/mmio/      MMIO devices: UART registers, cycle counter, SYS (later: mailbox)
+rtl/top/       hft_soc.v (core + memories + devices); board top levels
 tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
@@ -89,7 +89,7 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 - [x] Step 3: FPU, branch predictor and accelerator leftovers removed; CSRs trimmed (1 more core bug fixed)
 - [x] Step 4: hazard unit removed (no load-use stall); exact cycle-count check against a timing model
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
-- [ ] Step 6: MMIO decoder + cycle counter
+- [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
 - [ ] Step 7: the 5 C benchmarks
 - [ ] Step 8: feed memory + message parser
 - [ ] Step 9: order book (DEPTH parameter)

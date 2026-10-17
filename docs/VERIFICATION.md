@@ -64,11 +64,14 @@ The golden models have their own tests too, because a wrong model would make us 
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
 | `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
 | `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
+| `sync_fifo` | `tb/periph/tb_sync_fifo.v` | FIFO against a model every cycle: full/empty edges, write when full and read when empty ignored, same-edge read+write when full and when empty, reset, 30,000 random cycles |
+| `mmio_devices` | `tb/mmio/tb_mmio_devices.v` | UART: 16-byte TX queue (17 bytes accepted, rest dropped; 100 bytes with polling, none lost), RX byte + status bits, no RX read while the core is frozen, overrun; cycle counter exact to the cycle, HI latch, clear; time stamps; SYS_EXIT pulse; read-only and unmapped addresses |
 | `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
-| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, exit codes |
+| `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
 
@@ -91,6 +94,14 @@ checks all of it. For each program it checks:
   model predicts: instructions + 2 per taken branch/jump + 1 per MMIO read + 33 per divide + 3. The Python
   side writes the number to `exp_cycles.txt`. One stray stall cycle anywhere fails the test,
   so this is what backs up the claim that the core's timing is fixed and predictable.
+- C9 the core raises `mmio_rd_strobe` exactly once per MMIO load (devices like UART RX rely on it)
+
+The ISS answers cycle-counter reads with the same timing model (`model_cycles()` plus a fixed
+offset measured once on the core), so a program that reads the counter gets the same value from
+the ISS as from the core, and `directed/cycle_read` checks those values register for register.
+
+`tb_core.v` uses pretend devices on purpose (the UART is never busy), so the timing stays exact.
+The real devices are checked by `mmio_devices` and, together with the core, by `soc`.
 
 The vectors are committed, so no RISC-V compiler is needed. The smoke program itself
 (`imem.hex`, `dmem.hex`) is kept as it is; its expected answers are re-made by the ISS on
@@ -144,7 +155,21 @@ Not caught: if the divider took its result away while an outside freeze is still
 would quietly divide again (same operands, same answer, only slower). Only the random freeze
 test can produce that situation, and it doesn't check cycle counts.
 
+Mutation check (Step 6), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| RX byte consumed on every cycle `ren` is high (not just the strobe) | mmio_devices |
+| TX queue popped while the UART is still sending | mmio_devices, soc |
+| counter restarts at 1 instead of 0 | mmio_devices, soc |
+| HI not latched by the LO read | mmio_devices |
+| "TX queue full" status bit stuck at 0 | mmio_devices |
+| core raises the read strobe on every cycle of an MMIO load | core_directed (C9) |
+| FIFO refuses a write when full even though a read frees a slot | sync_fifo |
+
 Known gaps:
+- Inside the full system, consuming the RX byte twice or latching HI twice would do no harm
+  (one-byte holding register, same value), so `soc` can't see those; the unit test and C9 do.
 - CSRs: only mstatus/mtvec/mepc/mcause are compared. Counter CSRs (cycle, instret) are read
   in the tests but their values aren't compared, because the ISS counts instructions, not clock
   cycles. Unknown CSR addresses read 0 in the core but keep their value in the ISS, so tests

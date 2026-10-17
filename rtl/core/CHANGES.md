@@ -186,6 +186,13 @@ The compiled smoke program now passes all its divide checks on the core: 17,337 
 
 The ISS switch `div_returns_zero` is gone; the ISS now counts divides (`RunResult.divs`).
 
+## Step 6: read strobe for the MMIO devices
+
+New output `mmio_rd_strobe` (= `mmio_stall`): high in exactly the one cycle an MMIO load's
+data is taken. The devices (`rtl/mmio/mmio_devices.v`) use it for reads with side effects
+(UART RX consumes the byte, a cycle-counter LO read latches HI), so they happen exactly once
+even if the pipeline stays frozen longer. `tb_core.v` checks one strobe per MMIO load (C9).
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
 - 50 MHz timing is not checked yet (Step 10). The longest paths are expected to be

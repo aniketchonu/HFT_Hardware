@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 5 done, Step 6 next.
+Last updated: Step 6 done, Step 6b (early board check) next.
 
 ---
 
@@ -64,8 +64,8 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 3 | FPU, branch predictor, accelerator leftovers out; CSRs trimmed (3 bugs fixed) | done |
 | 4 | hazard unit / load-use stall removed; exact cycle-count check (C8) | done |
 | 5 | radix-2 divider connected: every divide sits in EX exactly **34 cycles** (+33); MMIO stall once per load (1 bug fixed) | done |
-| 6 | MMIO decoder + cycle counter + UART on the core | next |
-| 6b | **early board check**: core + memories + UART on the board running smoke | |
+| 6 | MMIO devices (`rtl/mmio/mmio_devices.v`: UART + 16-byte TX queue, cycle counter, SYS), `rtl/top/hft_soc.v`, full-system test | done |
+| 6b | **early board check**: core + memories + UART on the board running smoke | next |
 | 7 | the 5 C benchmarks + small C library (`memcpy`, `memset`, `strlen`, tiny `printf`, link `-lgcc`) | |
 | 8 | feed BRAM (1024 x 64) + message parser | |
 | 9 | order book `#(DEPTH)` (8 for Phase 0) | |
@@ -81,7 +81,12 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 - I-BRAM 16 KB at 0x0000_0000, D-BRAM 16 KB at 0x0001_0000 (`rtl/mem/`), 1-cycle read.
 - One freeze: `freeze = mmio_stall | ext_freeze | div_stall`. Stores and MMIO writes are blocked while frozen.
 - Divider (`Div_Unit.v`): radix-2, fixed 34 cycles in EX for every DIV/DIVU/REM/REMU, all spec corner cases.
-- An MMIO load freezes the pipeline for exactly 1 cycle (once), to register the device data.
+- An MMIO load freezes the pipeline for exactly 1 cycle (once), to register the device data; the core
+  raises `mmio_rd_strobe` in that cycle (devices with read side effects act on it).
+- `hft_soc` = core + I-BRAM + D-BRAM + `mmio_devices`. UART STATUS bits: 0 TX queue full, 1 RX waiting,
+  2 TX idle, 3 RX overrun. Cycle counter: 64-bit, LO read latches HI, write LO restarts at 0.
+- The ISS answers cycle-counter reads with the timing model (+2 offset; +4 after a restart), so counter
+  values match the core exactly.
 - CSRs: mstatus, mtvec, mepc, mcause (RW); cycle/mcycle, instret/minstret (RO). No traps.
 - Illegal instructions do nothing (no trap).
 - **Timing formula** (checked to the cycle by `tb_core.v` C8):
@@ -108,7 +113,16 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 status, +4 bid, +8 ask, +C depth, +10 indicator, +20 config, +30 risk, +3C signal |
 | 0xF000_0F00 | performance counters |
 
-## 7. Decisions (and why)
+## 7. To do later (don't lose these)
+
+- **Phase 1, arbiter:** the 3-way arbiter will drive each core's `ext_freeze` for real. Then extend
+  the exact cycle check (C8) to work with freezes: expected = timing model + freeze cycles actually
+  applied. Until then, one mutation is not caught: if the divider handed over its result while
+  another freeze is active, it would silently divide again (right answer, ~34 cycles lost).
+- **Step 10:** check timing at 50 MHz (multipliers, load data -> forward -> ALU -> BRAM address),
+  BRAM inference (RAMB36, not LUTs), `INIT_FILE` loading.
+
+## 8. Decisions (and why)
 
 | Decision | Why |
 |---|---|
@@ -119,7 +133,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Split lanes by symbol, not price | one stock's book must stay in one place |
 | Classes fixed at start-up | moving a live order book between lanes is slow and error-prone |
 
-## 8. Working rules
+## 9. Working rules
 
 - Verilog-2001 only. C89 style (variables at top of block, no `for (int ...)`, `__inline__`), build uses `-std=gnu99`.
 - Every module gets a self-checking testbench (prints TEST PASSED / TEST FAILED), an entry in
