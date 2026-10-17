@@ -23,6 +23,8 @@ Suites:
     smoke     the C program sw/programs/smoke, compiled. The saved copy is used;
               --rebuild-smoke recompiles it (needs a RISC-V compiler).
     all       directed + random together (the freeze test runs this one)
+    soc       programs for the full-system test tb_soc (real UART and counter):
+              soc_echo (receive bytes, send them back + 1), cycle_read, smoke
 
 The expected answers always come from the ISS. For smoke, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
@@ -39,7 +41,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                   # noqa: E402
 from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP, I,   # noqa: E402
                       r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
-from rv32im_iss import ISS, load_hex_words           # noqa: E402
+from rv32im_iss import (ISS, load_hex_words, PIPE_FILL, TAKEN_PENALTY,  # noqa: E402
+                        MMIO_READ_PENALTY, DIV_PENALTY)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/core"
@@ -53,20 +56,13 @@ EXIT_OFF = H.ADDR_SYS + H.SYS_EXIT_OFF - MMIO_BASE     # 0xF0
 ID_OFF = H.ADDR_SYS + H.SYS_ID_OFF - MMIO_BASE         # 0xF4
 STATUS_OFF = H.ADDR_UART + H.UART_STATUS_OFF - MMIO_BASE
 TX_OFF = H.ADDR_UART + H.UART_TX_OFF - MMIO_BASE
+RX_OFF = H.ADDR_UART + H.UART_RX_OFF - MMIO_BASE
+LO_OFF = H.ADDR_CYCLE + H.CYCLE_LO_OFF - MMIO_BASE
+HI_OFF = H.ADDR_CYCLE + H.CYCLE_HI_OFF - MMIO_BASE
 
 NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 
-# ---- the core's timing model (Step 4) ----
-# With no caches, no branch prediction and no load-use stall, the core's cycle count is
-# fully decided by the instruction stream:
-#   cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
-#            + 33 x (DIV/DIVU/REM/REMU) + PIPE_FILL
-# measured from reset release to the cycle the SYS_EXIT store is in MEM.
-# tb_core.v checks this exactly for every program (check C8).
-PIPE_FILL = 3
-TAKEN_PENALTY = 2
-MMIO_READ_PENALTY = 1
-DIV_PENALTY = 33          # a divide sits in EX for 34 cycles (Step 5)
+# the core's timing model lives in rv32im_iss.py (PIPE_FILL, TAKEN_PENALTY, ...)
 
 
 def core_cycles(r):
@@ -87,9 +83,20 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), max_steps=200_000):
-    """run prog on the ISS and write the vector folder. Returns the cycle limit."""
+def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None):
+    """run prog on the ISS and write the vector folder. Returns the cycle limit.
+    rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them."""
     iss = ISS(prog, dmem)
+    if rx_bytes is not None:
+        pending = list(rx_bytes)
+
+        def rx_model(addr):
+            if addr == H.ADDR_UART + H.UART_STATUS_OFF:
+                return 2 if pending else 0             # bit1: a byte is waiting; TX never full
+            if addr == H.ADDR_UART + H.UART_RX_OFF:
+                return pending.pop(0) if pending else 0
+            return None
+        iss.mmio_read_hook = rx_model
     r = iss.run(max_steps)
     if r.reason != "exit":
         raise SystemExit(f"{name}: the ISS stopped with '{r.reason}' instead of SYS_EXIT - generator bug")
@@ -104,12 +111,15 @@ def emit(name, prog, dmem=(), max_steps=200_000):
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
     write_cycles(d, r)
+    if rx_bytes is not None:
+        write_hex(d / "rx_bytes.hex", list(rx_bytes) + [0x100], 256)   # 0x100 marks the end
     return 2 * core_cycles(r) + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
 def write_cycles(d, r):
     with open(d / "exp_cycles.txt", "w") as f:
         f.write(f"{core_cycles(r)}\n")
+        f.write(f"{r.mmio_reads}\n")
         f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
                 f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {DIV_PENALTY} x {r.divs} divides"
                 f" + {PIPE_FILL} pipeline fill\n")
@@ -329,6 +339,39 @@ def d_div():
     return p + epilogue(16), []
 
 
+def d_cycle_read():
+    """reads of the cycle counter: back to back, around plain instructions, a taken
+    branch and a divide, HI latch, and a restart (write to LO). The ISS answers counter
+    reads with the timing model, so every value must match the core exactly."""
+    p = prologue()
+    p += [load("lw", 1, MMIO, LO_OFF), load("lw", 2, MMIO, LO_OFF)]                  # back to back
+    p += [i_op("addi", 9, 9, 1)] * 5 + [load("lw", 3, MMIO, LO_OFF)]                  # 5 plain instructions
+    p += [branch("beq", 0, 0, 8), NOP, i_op("addi", 10, 0, 7)]                        # taken branch
+    p += [r_op("div", 11, 10, 10), load("lw", 4, MMIO, LO_OFF), load("lw", 5, MMIO, HI_OFF)]   # divide, HI
+    p += [store("sw", 0, MMIO, LO_OFF), load("lw", 6, MMIO, LO_OFF)]                  # restart, read
+    p += [NOP, NOP, NOP, load("lw", 7, MMIO, LO_OFF)]
+    p += [r_op("sub", 12, 2, 1), r_op("sub", 13, 3, 2), r_op("sub", 14, 4, 3), r_op("sub", 15, 7, 6)]
+    p += [i_op("slli", 16, 6, 16), r_op("or", 16, 16, 14)]       # exit code = (x6 << 16) | x14
+    return p + epilogue(16), []
+
+
+def soc_echo():
+    """for tb_soc: receive 40 bytes on the UART, send each one back plus 1, waiting on
+    the status bits like real software (RX waiting = bit1, TX queue full = bit0)"""
+    rng = random.Random(77)
+    rx = [rng.randrange(0, 255) for _ in range(40)]
+    p = prologue() + [i_op("addi", 5, 0, len(rx))]
+    loop = len(p)
+    p += [load("lw", 6, MMIO, STATUS_OFF), i_op("andi", 6, 6, 2)]
+    p += [branch("beq", 6, 0, -8)]                                   # wait for a byte
+    p += [load("lw", 7, MMIO, RX_OFF), i_op("addi", 7, 7, 1)]
+    p += [load("lw", 6, MMIO, STATUS_OFF), i_op("andi", 6, 6, 1)]
+    p += [branch("bne", 6, 0, -8)]                                   # wait while TX queue full
+    p += [store("sb", 7, MMIO, TX_OFF), i_op("addi", 5, 5, -1)]
+    p += [branch("bne", 5, 0, 4 * (loop - len(p)))]
+    return p + epilogue(7), [], rx
+
+
 def d_branch_next():
     """taken branches / jumps whose target is the very next instruction: that
     instruction must run exactly once (the old flush logic ran it twice)"""
@@ -368,7 +411,8 @@ def d_csr():
 DIRECTED = [("load_use", d_load_use), ("forwarding", d_forwarding), ("branch_flush", d_branch_flush),
             ("jal_jalr", d_jal_jalr), ("x0", d_x0), ("byte_half", d_byte_half), ("mul", d_mul),
             ("mmio", d_mmio), ("store_load", d_store_load), ("loop", d_loop),
-            ("branch_next", d_branch_next), ("csr", d_csr), ("div", d_div)]
+            ("branch_next", d_branch_next), ("csr", d_csr), ("div", d_div), ("cycle_read", d_cycle_read)]
+TIMING_READERS = {"cycle_read"}
 
 
 # ============================================================================
@@ -541,10 +585,21 @@ def main():
     entries = [(name, emit(name, prog, dmem)) for name, prog, dmem in random_programs(a.n, a.seed, a.length)]
     write_list("random", entries)
     print(f"random: {len(entries)} programs, seed {a.seed}")
-    write_list("all", directed + entries)          # used by the freeze test
+    # freeze test: everything except programs that read the cycle counter (random
+    # freezes change the cycle count, so those values would differ on purpose)
+    write_list("all", [e for e in directed if e[0] not in TIMING_READERS] + entries)
 
     if not a.no_smoke:
         smoke(a.rebuild_smoke)
+
+    # full-system suite for tb_soc (real UART, real counter): program folders + list
+    prog, dmem, rx = soc_echo()
+    soc = [("soc_echo", emit("soc_echo", prog, dmem, rx_bytes=rx))]
+    soc += [e for e in directed if e[0] == "cycle_read"]
+    if (OUT / "smoke.lst").exists():
+        soc += [tuple(l.split()[:1] + [int(l.split()[1])]) for l in (OUT / "smoke.lst").read_text().splitlines() if l]
+    write_list("soc", soc)
+    print(f"soc: {len(soc)} programs")
 
 
 if __name__ == "__main__":

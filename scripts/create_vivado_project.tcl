@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -51,6 +51,24 @@ set_property top_lib xil_defaultlib [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_dmem_bram]
 
+# sync_fifo: FIFO vs a model every cycle: full/empty edges, same-edge read+write, reset, 30000 random cycles
+create_fileset -simset sim_sync_fifo
+add_files -fileset sim_sync_fifo [file join $root tb/periph/tb_sync_fifo.v]
+set_property include_dirs $inc [get_filesets sim_sync_fifo]
+set_property top tb_sync_fifo [get_filesets sim_sync_fifo]
+set_property top_lib xil_defaultlib [get_filesets sim_sync_fifo]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_sync_fifo]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_sync_fifo]
+
+# mmio_devices: UART queue/RX/status bits, exact cycle counter + HI latch + clear, time stamps, SYS_EXIT, unmapped addresses
+create_fileset -simset sim_mmio_devices
+add_files -fileset sim_mmio_devices [file join $root tb/mmio/tb_mmio_devices.v]
+set_property include_dirs $inc [get_filesets sim_mmio_devices]
+set_property top tb_mmio_devices [get_filesets sim_mmio_devices]
+set_property top_lib xil_defaultlib [get_filesets sim_mmio_devices]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_mmio_devices]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_mmio_devices]
+
 # div_unit: divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random
 create_fileset -simset sim_div_unit
 add_files -fileset sim_div_unit [file join $root tb/core/tb_div_unit.v]
@@ -60,7 +78,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_div_unit]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_div_unit]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_div_unit]
 
-# core_directed: core vs ISS: 13 hand-written programs (load-use, forwarding, flush, branch to next, x0, MMIO, CSR, divide...)
+# core_directed: core vs ISS: 14 hand-written programs (forwarding, flush, branch to next, x0, MMIO, CSR, divide, cycle counter...)
 create_fileset -simset sim_core_directed
 add_files -fileset sim_core_directed [file join $root tb/core/tb_core.v]
 set_property include_dirs $inc [get_filesets sim_core_directed]
@@ -86,6 +104,15 @@ set_property top tb_core [get_filesets sim_core_smoke]
 set_property top_lib xil_defaultlib [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=smoke" -objects [get_filesets sim_core_smoke]
+
+# soc: full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, exit code vs ISS
+create_fileset -simset sim_soc
+add_files -fileset sim_soc [file join $root tb/top/tb_soc.v]
+set_property include_dirs $inc [get_filesets sim_soc]
+set_property top tb_soc [get_filesets sim_soc]
+set_property top_lib xil_defaultlib [get_filesets sim_soc]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_soc]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_soc]
 
 # core_freeze: core vs ISS: all 53 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
 create_fileset -simset sim_core_freeze

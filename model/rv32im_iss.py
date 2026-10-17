@@ -33,6 +33,21 @@ REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0",
              "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"]
 
 
+# ---- the core's timing model (Steps 4-6) ----
+# The core's cycle count is fully decided by the instruction stream:
+#   cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
+#            + 33 x (DIV/DIVU/REM/REMU) + PIPE_FILL
+# (from reset release to the cycle the SYS_EXIT store is in MEM). tb_core.v checks it
+# exactly (check C8). The ISS uses the same model to answer cycle-counter reads, so a
+# program that reads the counter gets the same value from the ISS as from the core.
+PIPE_FILL = 3
+TAKEN_PENALTY = 2
+MMIO_READ_PENALTY = 1
+DIV_PENALTY = 33              # a divide sits in EX for 34 cycles
+CYCLE_READ_OFFSET = 2         # counter value = model cycles before the load + this (measured on the core)
+CYCLE_CLEAR_OFFSET = 4        # after a write to CYCLE_LO (measured on the core)
+
+
 class SimError(Exception):
     pass
 
@@ -122,7 +137,9 @@ class ISS:
         self.csr = {}
         self.instret = 0
         self.result = RunResult()
-        self.mmio_read_hook = None     # optional fn(addr) -> value, for device tests
+        self.mmio_read_hook = None     # optional fn(addr) -> value or None (None: normal model)
+        self.cycle_base = 0            # cycle counter model (see CYCLE_READ_OFFSET)
+        self.cycle_hi = 0
 
     @classmethod
     def from_hex(cls, imem_hex, dmem_hex=None):
@@ -155,14 +172,20 @@ class ISS:
         self.dmem[off:off + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
 
     def _mmio_read(self, addr):
+        if self.mmio_read_hook:                        # a test can model a device (e.g. UART RX)
+            v = self.mmio_read_hook(addr)
+            if v is not None:
+                return v & MASK32
         if addr == H.ADDR_UART + H.UART_STATUS_OFF:
             return 0                                   # never busy in the model
         if addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:
-            return self.instret & MASK32
+            v = self.model_cycles() + CYCLE_READ_OFFSET - self.cycle_base
+            self.cycle_hi = (v >> 32) & MASK32
+            return v & MASK32
+        if addr == H.ADDR_CYCLE + H.CYCLE_HI_OFF:
+            return self.cycle_hi
         if addr == H.ADDR_SYS + H.SYS_ID_OFF:
             return H.SYS_ID_VALUE
-        if self.mmio_read_hook:
-            return self.mmio_read_hook(addr) & MASK32
         return 0
 
     def _mmio_write(self, addr, value, size):
@@ -170,9 +193,16 @@ class ISS:
         self.result.mmio_writes.append((addr, value, size))
         if addr == H.ADDR_UART + H.UART_TX_OFF:
             self.result.uart += chr(value & 0xFF)
+        elif addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:          # any write restarts the counter
+            self.cycle_base = self.model_cycles() + CYCLE_CLEAR_OFFSET
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
             self.result.exit_code = value
             self.result.reason = "exit"
+
+    def model_cycles(self):
+        """core cycles used by the instructions finished so far (timing model, no fill)"""
+        r = self.result
+        return r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + DIV_PENALTY * r.divs
 
     # ---------- execution ----------
     def wr(self, rd, v):

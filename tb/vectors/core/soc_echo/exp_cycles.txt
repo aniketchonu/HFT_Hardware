@@ -1,0 +1,3 @@
+647
+120
+# 446 instructions + 2 x 39 taken branches/jumps + 1 x 120 MMIO reads + 33 x 0 divides + 3 pipeline fill

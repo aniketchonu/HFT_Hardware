@@ -19,8 +19,11 @@
 // What is real and what is pretend:
 //   I-BRAM : rtl/mem/imem_bram.v, 16 KB at 0x0000_0000, 1-cycle synchronous read
 //   D-BRAM : rtl/mem/dmem_bram.v, 16 KB at 0x0001_0000, 1-cycle read, byte writes
-//   MMIO   : pretend (until Step 6): UART TX logs the byte, UART STATUS is never
-//            busy, SYS_ID, CYCLE, SYS_EXIT ends the program. The rest reads 0.
+//   MMIO   : pretend devices, on purpose: UART TX logs the byte, UART STATUS is never
+//            busy, SYS_ID, CYCLE (+HI latch, write clears; same as the real counter),
+//            SYS_EXIT ends the program. The rest reads 0. With a never-busy UART the
+//            timing is exact, so this testbench checks the pipeline to the cycle.
+//            The real devices are tested by tb_mmio_devices.v and tb_soc.v.
 //   ext_freeze : driven by the testbench. With +FREEZE=<percent> it freezes the
 //            pipeline at random moments for 1..4 cycles. The results must not
 //            change at all; that proves the freeze path (used by the divider in
@@ -36,7 +39,9 @@
 //   C7 no D-BRAM or MMIO write is issued while the pipeline is frozen
 //   C8 (only without +FREEZE) the program takes EXACTLY the number of cycles the
 //      timing model predicts (exp_cycles.txt): instructions + 2 per taken branch
-//      or jump + 1 per MMIO read + 3. Any extra stall or missing cycle fails this.
+//      or jump + 1 per MMIO read + 33 per divide + 3. Any extra stall or missing cycle fails this.
+//   C9 the core raises mmio_rd_strobe exactly once per MMIO load (devices with read
+//      side effects, like UART RX, rely on it)
 //
 // Plusargs: +VECDIR=<folder with core/>   +SUITE=<name>  (reads core/<name>.lst)
 //           +FREEZE=<0..90>  percent of cycles that start a random freeze (default 0)
@@ -56,6 +61,7 @@ module tb_core;
     localparam DBASE    = 32'h0001_0000;
     localparam A_UART_STATUS = 32'hF000_0004;
     localparam A_CYCLE       = 32'hF000_0040;
+    localparam A_CYCLE_HI    = 32'hF000_0044;
     localparam A_SYS_EXIT    = 32'hF000_00F0;
     localparam A_SYS_ID      = 32'hF000_00F4;
     localparam SYS_ID_VALUE  = 32'h4846_5433;
@@ -73,7 +79,7 @@ module tb_core;
     wire [31:0] imem_raddr, imem_rdata;
     wire [31:0] dmem_raddr, dmem_addr, dmem_wdata, dmem_rdata, mmio_addr, mmio_wdata;
     wire [3:0]  dmem_wstrb;
-    wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, freeze;
+    wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, mmio_rd_strobe, freeze;
     reg  [31:0] mmio_rd;
     reg         ext_freeze = 0;
 
@@ -84,6 +90,7 @@ module tb_core;
         .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
         .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
         .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
+        .mmio_rd_strobe(mmio_rd_strobe),
         .ext_freeze(ext_freeze), .freeze(freeze));
 
     imem_bram #(.WORDS(IWORDS), .AW(12)) u_imem (.clk(clk), .raddr(imem_raddr), .rdata(imem_rdata));
@@ -91,12 +98,14 @@ module tb_core;
         .we(dmem_we), .waddr(dmem_addr), .wdata(dmem_wdata), .wstrb(dmem_wstrb));
 
     // pretend MMIO devices
-    reg [31:0] cycle_count;
+    reg [63:0] cycle_count;          // behaves like the real counter in rtl/mmio/mmio_devices.v
+    reg [31:0] cycle_hi;
     always @(*) begin
         case (mmio_addr)
             A_UART_STATUS: mmio_rd = 32'h0;              // UART never busy here
             A_SYS_ID:      mmio_rd = SYS_ID_VALUE;
-            A_CYCLE:       mmio_rd = cycle_count;
+            A_CYCLE:       mmio_rd = cycle_count[31:0];
+            A_CYCLE_HI:    mmio_rd = cycle_hi;
             default:       mmio_rd = 32'h0;
         endcase
     end
@@ -130,13 +139,17 @@ module tb_core;
 
     // ---------------- bus activity ----------------
     reg        exited  = 0;
-    integer    n_log = 0;
+    integer    n_log = 0, n_strobe = 0;
     reg [31:0] log_addr [0:MAXLOG-1];
     reg [31:0] log_data [0:MAXLOG-1];
     reg        bad_access_reported = 0, frozen_write_reported = 0;
 
     always @(posedge clk) begin
-        if (!rst_n) cycle_count <= 0; else cycle_count <= cycle_count + 1;
+        if (!rst_n) begin cycle_count <= 0; cycle_hi <= 0; end
+        else begin
+            cycle_count <= (mmio_wen && mmio_addr == A_CYCLE) ? 64'd0 : cycle_count + 64'd1;
+            if (mmio_rd_strobe && mmio_addr == A_CYCLE) cycle_hi <= cycle_count[63:32];
+        end
 
         if (running && rst_n && !exited) begin
             // C3: every access must land somewhere real
@@ -152,6 +165,7 @@ module tb_core;
                 if (!frozen_write_reported) fail("C7 write issued while the pipeline is frozen");
                 frozen_write_reported = 1;
             end
+            if (mmio_rd_strobe) n_strobe = n_strobe + 1;
             // MMIO write log (the core only raises mmio_wen on the edge the store really happens)
             if (mmio_wen) begin
                 if (n_log < MAXLOG) begin
@@ -167,14 +181,14 @@ module tb_core;
     // ---------------- per-program checking ----------------
     reg [8*512-1:0] vec_dir, suite, fname;
     reg [8*64-1:0]  name_in;
-    integer lst, efd, n, max_cycles, cyc, i, k, n_prog, n_exp, exp_cyc;
+    integer lst, efd, n, max_cycles, cyc, i, k, n_prog, n_exp, exp_cyc, exp_rd;
     reg [31:0] e_addr, e_size, e_data, mask, got;
 
     task run_program;
         begin
             prog_errors = 0;
             rst_n = 0;                          // hold the core still while memories reload
-            running = 0; exited = 0; n_log = 0; bad_access_reported = 0; frozen_write_reported = 0;
+            running = 0; exited = 0; n_log = 0; n_strobe = 0; bad_access_reported = 0; frozen_write_reported = 0;
             // load the BRAMs (through the hierarchy: same as the bitstream would)
             for (i = 0; i < DWORDS; i = i + 1) load_buf[i] = 32'h0000_0013;
             $sformat(fname, "%0s/core/%0s/imem.hex", vec_dir, prog);     $readmemh(fname, load_buf);
@@ -251,13 +265,25 @@ module tb_core;
                 efd = $fopen(fname, "r");
                 if (efd == 0) fail("cannot open exp_cycles.txt");
                 else begin
-                    n = $fscanf(efd, "%d", exp_cyc);
+                    n = $fscanf(efd, "%d\n%d", exp_cyc, exp_rd);
                     $fclose(efd);
-                    if (n != 1) fail("bad exp_cycles.txt");
+                    if (n != 2) fail("bad exp_cycles.txt");
                     else if (cyc != exp_cyc) begin
                         $display("  took %0d cycles, timing model says %0d", cyc, exp_cyc);
                         fail("C8 cycle count differs from the timing model");
                     end
+                end
+            end
+
+            // C9 one read strobe per MMIO load (also under random freezes)
+            $sformat(fname, "%0s/core/%0s/exp_cycles.txt", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin
+                n = $fscanf(efd, "%d\n%d", i, exp_rd);
+                $fclose(efd);
+                if (n == 2 && n_strobe != exp_rd) begin
+                    $display("  %0d read strobes, %0d MMIO loads", n_strobe, exp_rd);
+                    fail("C9 mmio_rd_strobe not exactly once per MMIO load");
                 end
             end
 
