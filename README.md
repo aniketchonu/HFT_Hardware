@@ -94,7 +94,7 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 4: hazard unit removed (no load-use stall); exact cycle-count check against a timing model
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
-- [ ] Step 6b: early board check: the system on the real board, output compared with the model (files ready, see `docs/BOARD.md`)
+- [x] Step 6b: early board check: runs on the real board at 50 MHz, output identical to the model byte for byte (see `docs/BOARD.md`; timing fixes in `docs/TIMING_LOG.md`)
 - [ ] Step 7: the 5 C benchmarks
 - [ ] Step 8: feed memory + message parser
 - [ ] Step 9: order book (DEPTH parameter)

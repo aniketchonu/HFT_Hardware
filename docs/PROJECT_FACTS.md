@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 6b files done and tested in simulation; waiting for the run on the real board.
+Last updated: Step 6b done (board check passed on the real board), Step 7 next.
 
 ---
 
@@ -65,7 +65,7 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 4 | hazard unit / load-use stall removed; exact cycle-count check (C8) | done |
 | 5 | radix-2 divider connected: every divide sits in EX exactly **34 cycles** (+33); MMIO stall once per load (1 bug fixed) | done |
 | 6 | MMIO devices (`rtl/mmio/mmio_devices.v`: UART + 16-byte TX queue, cycle counter, SYS), `rtl/top/hft_soc.v`, full-system test | done |
-| 6b | **early board check**: `top_board.v` + pins + build/program scripts + `board_check` program + `scripts/board_check.py` (board output vs model, byte for byte) | files done, board run pending |
+| 6b | **early board check**: `top_board.v` + pins + build/program scripts + `board_check` program + `scripts/board_check.py` (board output vs model, byte for byte) | done: 50 MHz met (fix T1), board output = model byte for byte |
 | 7 | the 5 C benchmarks + small C library (`memcpy`, `memset`, `strlen`, tiny `printf`, link `-lgcc`) | |
 | 8 | feed BRAM (1024 x 64) + message parser | |
 | 9 | order book `#(DEPTH)` (8 for Phase 0) | |
@@ -132,8 +132,10 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   the last run wrote, so initialised globals that a program changes are wrong on the second run.
   Fix in crt0: keep a copy of `.data` in D-BRAM and copy it over `.data` at start (the core
   can't read data out of I-BRAM).
-- **Step 6b results:** first build: WNS -1.949 ns, 8 RAMB36, 12 DSP48, 2,956 LUTs, 2,135 FFs,
-  0 latches. Fix T1 applied; write the new WNS and the board result here.
+- **Step 6b results:** first build WNS -1.949 ns; after fix T1: **WNS +0.269 ns, TNS 0, 50 MHz met**,
+  8 RAMB36, 12 DSP48, 2,891 LUTs, 2,138 FFs, 0 latches. Worst path now load -> multiplier ->
+  EX/MEM register (thin margin, watch it). Board run: `board_check.py` PASSED (all 265 bytes,
+  including the 5 cycle counts, identical to the model).
 - **Step 10:** check timing at 50 MHz (multipliers, load data -> forward -> ALU -> BRAM address),
   BRAM inference (RAMB36, not LUTs), `INIT_FILE` loading.
 

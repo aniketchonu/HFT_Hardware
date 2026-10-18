@@ -11,7 +11,7 @@ WNS = worst negative slack (setup). It must be >= 0. TNS = the sum over all fail
 
 ## T1: load data -> ALU (multiplier) -> next address (both block RAMs)
 
-**Status:** fix applied (`SI_step6b_fix1`), all 19 simulation tests pass; waiting for the Vivado re-run
+**Status:** FIXED. 50 MHz met (WNS +0.269 ns, no failing paths)
 **Found:** Step 6b, first Vivado build of `top_board` (board_check)
 
 ### What Vivado reported (`build/board/board_check/timing.rpt`)
@@ -111,6 +111,24 @@ measured yet. If it fails, options in order:
    formula gets a fixed `+1 x MUL` term, still exact;
 3. register the BRAM output (adds a cycle to every load, the last choice).
 
-### Result after the fix
+### Result after the fix (Vivado 2025.2, same build script)
 
-(fill in after the Vivado re-run: WNS, TNS, failing endpoints, worst path, logic levels)
+| | Before | After |
+|---|---|---|
+| WNS | -1.949 ns | **+0.269 ns** |
+| TNS | -153.091 ns | **0.000 ns** |
+| failing endpoints | 145 of 6,340 | **0** of 6,348 |
+| WHS (hold) | +0.072 ns | +0.085 ns |
+| LUTs / FFs | 2,956 / 2,135 | 2,891 / 2,138 |
+| RAMB36 / DSP48 / latches | 8 / 12 / 0 | 8 / 12 / 0 |
+| worst path | D-BRAM -> ... -> I-BRAM address | `u_dmem/mem_reg_3` -> `cpu/EX_MEM_inst/MEM_ALU_Result_reg[26]/D` |
+
+The new worst path is the one predicted above: load data -> forwarding -> multiplier ->
+result mux -> EX/MEM register. It now just fits (0.27 ns to spare). LUTs went *down* a little:
+the comparator is smaller than the logic Vivado had built around the old zero flag.
+
+**Margin is thin.** 0.27 ns is fine for this design, but adding logic near the core (Phase 1
+arbiter on the D-BRAM, MMIO devices) can push this path over. Watch WNS after every build.
+If it goes negative again, that's a new entry (T2). Options then, in order: stronger Vivado
+directives; MUL takes 2 cycles (+1 x MUL in the timing formula); 40 MHz clock (25 ns,
+cycle counts unchanged, MMCM divide 25 instead of 20, UART 347 clocks per bit).

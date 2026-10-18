@@ -30,3 +30,12 @@ webtalk*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Vivado batch-mode leftovers (written into the folder Vivado is started from)
+vivado*.jou
+vivado*.log
+vivado_pid*.str
+usage_statistics_webtalk.*
+clockInfo.txt
+dfx_runtime.txt
+.Xil/

@@ -8,7 +8,7 @@ Run every test with one command:
 python scripts/run_tests.py
 ```
 
-Testbenches run in **Vivado's simulator (XSim)** when Vivado is found, otherwise in Icarus Verilog. The same files work in both, because they're plain Verilog-2001 (checked with Icarus in strict `-g2001` mode and linted with Verilator). To click through them in the Vivado GUI, see "Running the tests in Vivado" in the README.
+Testbenches run in **Vivado's simulator (XSim)** when Vivado is found, otherwise in Icarus Verilog. **Note:** on Windows, XSim currently fails before the simulation starts (Vivado's `xsim.bat` breaks up the `-testplusarg VECDIR=...` argument), so use Icarus for now: in Ubuntu/WSL `sudo apt install iverilog`, then `python3 scripts/run_tests.py --sim iverilog`. The same files work in both, because they're plain Verilog-2001 (checked with Icarus in strict `-g2001` mode and linted with Verilator). To click through them in the Vivado GUI, see "Running the tests in Vivado" in the README.
 
 ## The layers
 
