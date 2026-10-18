@@ -193,7 +193,23 @@ data is taken. The devices (`rtl/mmio/mmio_devices.v`) use it for reads with sid
 (UART RX consumes the byte, a cycle-counter LO read latches HI), so they happen exactly once
 even if the pipeline stays frozen longer. `tb_core.v` checks one strobe per MMIO load (C9).
 
+## Step 6b: timing fix for 50 MHz (first Vivado build)
+
+The first board build missed 50 MHz by 1.9 ns (145 failing paths, details in
+`docs/TIMING_LOG.md`, entry T1). Every failing path went: load data -> forwarding ->
+**multiplier** -> ALU result -> next block-RAM address. The multiplier was only there because
+two things used the ALU's output, and that output mux also carries the multiplier:
+
+| What | Before | Now |
+|---|---|---|
+| branch taken / not taken (`BPU.v`) | `Zero_Flag = (ALU_Result == 0)` and `ALU_Result[0]` | own comparator on the forwarded values: `eq`, `lt` (signed), `ltu` |
+| D-BRAM read address, store byte strobes, JAL/JALR target | `EX_ALU_Result` | new `EX_Addr = Src1 + EX_Imm` (rs1 + imm, or PC + imm for JAL) |
+| `Zero_Flag` output of `ALU.v` | used by the branch unit | removed |
+
+The values are the same as before, so nothing changes in what a program does or how many
+cycles it takes; only the hardware paths are shorter. Cost: one adder and three comparators.
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
-- 50 MHz timing is not checked yet (Step 10). The longest paths are expected to be
-  the multipliers and the load-data → forward → ALU → BRAM address path.
+- 50 MHz timing: see `docs/TIMING_LOG.md`. The path left with the multiplier in it is
+  load data -> forward -> multiplier -> EX/MEM register.

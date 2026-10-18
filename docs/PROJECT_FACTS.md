@@ -78,6 +78,8 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
+- Branch decision from its own comparator (`BPU.v`), addresses/jump targets from their own adder
+  (`EX_Addr`), so the multiplier is not in the next-address paths (timing fix T1, `docs/TIMING_LOG.md`).
 - I-BRAM 16 KB at 0x0000_0000, D-BRAM 16 KB at 0x0001_0000 (`rtl/mem/`), 1-cycle read.
 - One freeze: `freeze = mmio_stall | ext_freeze | div_stall`. Stores and MMIO writes are blocked while frozen.
 - Divider (`Div_Unit.v`): radix-2, fixed 34 cycles in EX for every DIV/DIVU/REM/REMU, all spec corner cases.
@@ -130,8 +132,8 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   the last run wrote, so initialised globals that a program changes are wrong on the second run.
   Fix in crt0: keep a copy of `.data` in D-BRAM and copy it over `.data` at start (the core
   can't read data out of I-BRAM).
-- **Step 6b results:** when the board run is done, write WNS, RAMB36/DSP/LUT counts and the
-  worst path here.
+- **Step 6b results:** first build: WNS -1.949 ns, 8 RAMB36, 12 DSP48, 2,956 LUTs, 2,135 FFs,
+  0 latches. Fix T1 applied; write the new WNS and the board result here.
 - **Step 10:** check timing at 50 MHz (multipliers, load data -> forward -> ALU -> BRAM address),
   BRAM inference (RAMB36, not LUTs), `INIT_FILE` loading.
 
@@ -159,3 +161,4 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 - Don't mention where the base core came from. No AI attribution lines in commits.
 - Explain what will change before changing it.
 - Update `docs/Implementation_Notes.pdf` and this file at the end of every step.
+- Every timing failure (negative slack) and its fix goes into `docs/TIMING_LOG.md` (T1, T2, ...).

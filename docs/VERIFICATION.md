@@ -196,6 +196,7 @@ Mutation check (Step 6b), each one fails at least one test:
 | LED1 always on | top_board (B1) |
 | `tb_soc` sends the RX bytes without waiting for the prompt | soc (board_check loses bytes) |
 | one byte of the board's output wrong | py_board_check |
+| timing fix T1: BGE taken on `lt`, BNE taken on `eq`, signed branch compare made unsigned, JAL target from rs1 | core_directed, core_random |
 
 ## Adding a test
 

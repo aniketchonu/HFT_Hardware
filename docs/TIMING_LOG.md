@@ -1,0 +1,116 @@
+# Timing log (negative slack)
+
+Every timing failure we hit goes here: what Vivado reported, why it happened, what we
+changed, and what the numbers were afterwards. Newest entry at the bottom. One entry per
+problem, updated as it moves from "found" to "fixed".
+
+Clock: 50 MHz from the MMCM (`clk_mmcm`), so every register-to-register path gets 20 ns.
+WNS = worst negative slack (setup). It must be >= 0. TNS = the sum over all failing endpoints.
+
+---
+
+## T1: load data -> ALU (multiplier) -> next address (both block RAMs)
+
+**Status:** fix applied (`SI_step6b_fix1`), all 19 simulation tests pass; waiting for the Vivado re-run
+**Found:** Step 6b, first Vivado build of `top_board` (board_check)
+
+### What Vivado reported (`build/board/board_check/timing.rpt`)
+
+| | |
+|---|---|
+| WNS | **-1.949 ns** |
+| TNS | -153.091 ns, **145 failing endpoints** out of 6,340 |
+| WHS (hold) | +0.072 ns (OK) |
+| Resources | 8 RAMB36, 12 DSP48, 2,956 LUTs, 2,135 FFs, 0 latches |
+
+All 10 worst paths start at the D-BRAM read port (`u_dmem/mem_reg_0/CLKBWRCLK`, load data)
+and all go through the multiplier (2 x DSP48E1). They end in two places:
+
+| End point | Worst slack | Path delay | Logic levels |
+|---|---|---|---|
+| `u_imem/rdata_reg_3/ADDRARDADDR[*]` (instruction BRAM address) | -1.949 ns | 21.014 ns | 22 (CARRY4 x7, DSP48E1 x2, LUT x13) |
+| `u_dmem/hit_strb_reg[*]/R` (D-BRAM collision patch) | -1.904 ns | 21.213 ns | 23 (CARRY4 x7, DSP48E1 x2, LUT x14) |
+
+Clock skew -0.085 ns, uncertainty 0.082 ns, BRAM clock-to-out 2.454 ns (no output register).
+Logic is about half the delay, routing the other half.
+
+### What the paths are
+
+Worst path, cell by cell (from the report):
+
+```
+u_dmem/mem_reg_0 DOBDO            load data out of the D-BRAM (2.45 ns)
+ -> ram_q / ldu_mem_in            collision patch mux, load unit
+ -> MEM_Data -> forwarding mux     ALU_Result0_i_59 / _i_41 / _i_24 -> Src2
+ -> ALU_Result0__9, __10           the MULTIPLIER, two cascaded DSP48E1
+ -> 7 x CARRY4                     the multiplier's final add
+ -> ALU result mux -> ALU_Result   ALU_Result[4]
+ -> Zero_Flag (ALU_Result == 0)    -> BPU -> Branch_Taken
+ -> Next_PC mux                    IF_PC[11]_i_1
+ -> u_imem ADDRARDADDR             instruction BRAM address
+```
+
+Two places in the core used the **ALU output** where only something simple was needed:
+
+1. **Branch decision.** `BPU` decided taken / not taken from `Zero_Flag = (ALU_Result == 0)`
+   and `ALU_Result[0]`. `ALU_Result` comes out of a mux that also carries the multiplier, so
+   the multiplier sat in the path load -> branch decision -> next PC -> instruction BRAM.
+2. **Addresses.** The D-BRAM read address (`dmem_raddr`) and the JAL/JALR target (`EX_Target`)
+   were `EX_ALU_Result`, again through the same mux. The D-BRAM address feeds the collision
+   compare `wi == ri` -> `hit_strb`.
+
+Timing analysis checks every path the wires allow, not only the ones a real instruction
+uses (a branch never uses the multiplier, but the wire is there). This is the path we
+expected in `PROJECT_FACTS.md` section 7 ("load data -> forward -> ALU -> BRAM address").
+
+### The fix: take the multiplier out of these paths
+
+**A. Branch comparator in `BPU.v`.** Compare the forwarded register values directly:
+
+```verilog
+wire eq  = (Src1_Data == Src2_Data);
+wire lt  = ($signed(Src1_Data) < $signed(Src2_Data));
+wire ltu = (Src1_Data < Src2_Data);
+// BEQ eq, BNE !eq, BLT lt, BGE !lt, BLTU ltu, BGEU !ltu
+```
+
+`BPU` gets `Src1_Data` / `Src2_Data` instead of `Zero_Flag` / `ALU_Result[0]`. `Zero_Flag`
+goes away.
+
+**B. Address adder in `RISCV_CPU.v`:**
+
+```verilog
+assign EX_Addr    = Src1 + EX_Imm;            // rs1 + imm (loads, stores, JALR), PC + imm (JAL)
+assign dmem_raddr = freeze ? MEM_ALU_Result : EX_Addr;
+wire [31:0] EX_Target = EX_Branch ? PC_Plus_Imm : {EX_Addr[31:1], 1'b0};
+// store byte strobes use EX_Addr[1:0] too
+```
+
+Cost: one 32-bit adder and three 32-bit comparators (roughly 150 LUTs). **No extra cycles**:
+the timing formula and every cycle count stay exactly the same. The ALU still computes the
+same values for the register write, so nothing else changes.
+
+New worst paths should be: load data -> forwarding -> comparator / adder -> next PC or
+address -> BRAM. That removes the two DSPs, the 7-CARRY4 multiplier add and the result mux
+from them (roughly 8-9 ns).
+
+Checked in simulation (A + B together): all 19 tests pass, including the exact cycle-count
+check (C8) on every program. Mutation check: BGE using `lt` instead of `!lt`, BNE using `eq`,
+signed compare made unsigned, JAL target from rs1 instead of PC: each one fails
+core_directed / core_random.
+
+### What might fail next
+
+The path left with the multiplier in it: load data -> forwarding -> multiplier -> result mux
+-> `MEM_ALU_Result` register. From the report, it's the worst path minus the branch/next-PC
+part (about 4 LUT levels), so an estimate is about 17 ns (slack about +2.5 ns). Not
+measured yet. If it fails, options in order:
+1. stronger Vivado settings: `place_design -directive ExtraTimingOpt`,
+   `phys_opt_design -directive AggressiveExplore` (no design change, same cycles);
+2. make MUL take 2 cycles in EX (freeze for 1 cycle, like the MMIO stall); the timing
+   formula gets a fixed `+1 x MUL` term, still exact;
+3. register the BRAM output (adds a cycle to every load, the last choice).
+
+### Result after the fix
+
+(fill in after the Vivado re-run: WNS, TNS, failing endpoints, worst path, logic levels)
