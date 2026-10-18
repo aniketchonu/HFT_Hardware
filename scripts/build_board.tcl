@@ -1,0 +1,113 @@
+# ============================================================================
+# build_board.tcl - make the bitstream for the Nexys A7-100T (Step 6b)
+#
+#   vivado -mode batch -source scripts/build_board.tcl                       (board_check)
+#   vivado -mode batch -source scripts/build_board.tcl -tclargs smoke        (another program)
+#
+# The program is a folder in tb/vectors/core/ (imem.hex + dmem.hex), the same
+# images the simulations run. They are baked into the block RAMs of the bitstream.
+#
+# Steps: synthesis -> place -> route -> reports -> bitstream. No Vivado project,
+# everything goes to build/board/<program>/:
+#   top_board.bit        the bitstream (load it with scripts/program_board.tcl)
+#   summary.txt          the numbers that matter (also printed at the end)
+#   timing.rpt           full timing report
+#   utilization.rpt      LUTs, flip-flops, block RAMs, DSPs
+#   board_paths.vh       memory image paths for top_board.v (written here)
+#
+# Checks in the summary:
+#   timing     WNS (worst setup slack) must be >= 0 at 50 MHz, and WHS >= 0
+#   memories   8 x RAMB36 expected (I-BRAM 4 + D-BRAM 4); if they came out as
+#              LUTs, the memory code doesn't match Vivado's BRAM templates
+#   DSPs       the 32 x 32 multiplier
+#   latches    must be 0
+# Takes about 5-10 minutes.
+# ============================================================================
+
+set root [file normalize [file join [file dirname [info script]] ..]]
+set prog board_check
+if {$argc > 0} { set prog [lindex $argv 0] }
+set part xc7a100tcsg324-1
+
+set vec [file join $root tb vectors core $prog]
+set out [file join $root build board $prog]
+foreach f {imem.hex dmem.hex} {
+    if {![file exists [file join $vec $f]]} {
+        puts "ERROR: [file join $vec $f] not found. Run: python model/gen_core_vectors.py"
+        exit 1
+    }
+}
+file mkdir $out
+
+# memory image paths for top_board.v (absolute, forward slashes)
+set fh [open [file join $out board_paths.vh] w]
+puts $fh "// written by scripts/build_board.tcl for program $prog"
+puts $fh "`define BOARD_IMEM_INIT \"[file join $vec imem.hex]\""
+puts $fh "`define BOARD_DMEM_INIT \"[file join $vec dmem.hex]\""
+close $fh
+
+# ---------------- sources ----------------
+set src [glob [file join $root rtl core *.v]]
+foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
+           rtl/periph/sync_fifo.v rtl/mmio/mmio_devices.v rtl/top/hft_soc.v rtl/top/top_board.v} {
+    lappend src [file join $root $f]
+}
+read_verilog $src
+read_xdc [file join $root constraints nexys_a7.xdc]
+
+# ---------------- synthesis + implementation ----------------
+synth_design -top top_board -part $part \
+    -include_dirs [list [file join $root rtl include] [file join $root rtl core] $out] \
+    -verilog_define BOARD_BUILD
+opt_design
+place_design
+phys_opt_design
+route_design
+
+# ---------------- reports ----------------
+report_timing_summary -max_paths 10 -file [file join $out timing.rpt]
+report_utilization -file [file join $out utilization.rpt]
+
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
+set worst [get_timing_paths -max_paths 1 -nworst 1 -setup]
+set from [get_property STARTPOINT_PIN $worst]
+set to   [get_property ENDPOINT_PIN $worst]
+set n_ramb36 [llength [get_cells -hier -quiet -filter {REF_NAME =~ RAMB36*}]]
+set n_ramb18 [llength [get_cells -hier -quiet -filter {REF_NAME =~ RAMB18*}]]
+set n_dsp    [llength [get_cells -hier -quiet -filter {REF_NAME =~ DSP48*}]]
+set n_lut    [llength [get_cells -hier -quiet -filter {REF_NAME =~ LUT*}]]
+set n_ff     [llength [get_cells -hier -quiet -filter {REF_NAME =~ FD*}]]
+set n_lutram [llength [get_cells -hier -quiet -filter {REF_NAME =~ RAM* && REF_NAME !~ RAMB*}]]
+set n_latch  [llength [get_cells -hier -quiet -filter {REF_NAME =~ LD*}]]
+
+set ok 1
+set lines {}
+lappend lines "program        $prog"
+lappend lines "clock          50 MHz (20 ns)"
+if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must be >= 0)" } else {
+    lappend lines "timing  FAIL   WNS = $wns ns: the design is too slow for 50 MHz"; set ok 0 }
+if {$whs >= 0} { lappend lines "hold    OK     WHS = $whs ns" } else {
+    lappend lines "hold    FAIL   WHS = $whs ns"; set ok 0 }
+lappend lines "worst path     $from -> $to"
+if {$n_ramb36 == 8 && $n_ramb18 == 0} { lappend lines "BRAM    OK     $n_ramb36 x RAMB36 (I-BRAM 4 + D-BRAM 4)" } else {
+    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected 8 x RAMB36)" }
+if {$n_latch == 0} { lappend lines "latches OK     0" } else {
+    lappend lines "latches FAIL   $n_latch latch cells (see utilization.rpt)"; set ok 0 }
+lappend lines "DSP48          $n_dsp"
+lappend lines "LUTs           $n_lut   (cells; utilization.rpt has the exact count of 63,400)"
+lappend lines "flip-flops     $n_ff"
+lappend lines "LUT-RAM cells  $n_lutram   (small memories built from LUTs: UART queue, maybe the register file)"
+
+# ---------------- bitstream ----------------
+write_bitstream -force [file join $out top_board.bit]
+lappend lines "bitstream      [file join $out top_board.bit]"
+
+set fh [open [file join $out summary.txt] w]
+puts "\n================ BOARD BUILD SUMMARY ================"
+foreach l $lines { puts $l; puts $fh $l }
+if {$ok} { puts "RESULT: OK, ready to program (scripts/program_board.tcl)"; puts $fh "RESULT: OK" } else {
+    puts "RESULT: PROBLEMS, see above. The bitstream was still written, but it may not work."
+    puts $fh "RESULT: PROBLEMS" }
+puts "====================================================="
+close $fh
