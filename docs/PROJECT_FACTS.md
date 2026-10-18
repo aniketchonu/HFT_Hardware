@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 6 done, Step 6b (early board check) next.
+Last updated: Step 6b files done and tested in simulation; waiting for the run on the real board.
 
 ---
 
@@ -65,7 +65,7 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 4 | hazard unit / load-use stall removed; exact cycle-count check (C8) | done |
 | 5 | radix-2 divider connected: every divide sits in EX exactly **34 cycles** (+33); MMIO stall once per load (1 bug fixed) | done |
 | 6 | MMIO devices (`rtl/mmio/mmio_devices.v`: UART + 16-byte TX queue, cycle counter, SYS), `rtl/top/hft_soc.v`, full-system test | done |
-| 6b | **early board check**: core + memories + UART on the board running smoke | next |
+| 6b | **early board check**: `top_board.v` + pins + build/program scripts + `board_check` program + `scripts/board_check.py` (board output vs model, byte for byte) | files done, board run pending |
 | 7 | the 5 C benchmarks + small C library (`memcpy`, `memset`, `strlen`, tiny `printf`, link `-lgcc`) | |
 | 8 | feed BRAM (1024 x 64) + message parser | |
 | 9 | order book `#(DEPTH)` (8 for Phase 0) | |
@@ -74,7 +74,7 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
 
-## 5. The base core today (after Step 5)
+## 5. The base core today (after Step 6b)
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
@@ -88,6 +88,13 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 - The ISS answers cycle-counter reads with the timing model (+2 offset; +4 after a restart), so counter
   values match the core exactly.
 - CSRs: mstatus, mtvec, mepc, mcause (RW); cycle/mcycle, instret/minstret (RO). No traps.
+- Board: `rtl/top/top_board.v` = MMCM (100 -> 50 MHz) + reset (CPU_RESETN and MMCM locked, 2 FFs)
+  + `hft_soc` + LEDs (0 heartbeat, 1 running, 2 finished, 3 exit 0, 15:8 exit code).
+  Pins: `constraints/nexys_a7.xdc`. Build: `scripts/build_board.tcl [program]` (defines `BOARD_BUILD`,
+  writes `board_paths.vh` with the memory image paths). How to run: `docs/BOARD.md`.
+- Board program `sw/programs/board_check`: banner, SYS ID, 5 timed pieces of work (cycle deltas),
+  checks, echo until 0x04. Model numbers: 2 / 5012 / 6013 / 401 / 16507 cycles.
+  Yosys trial synthesis: 8 RAMB36, 12 DSP48, ~3,400 LUTs, no latches (Vivado to confirm).
 - Illegal instructions do nothing (no trap).
 - **Timing formula** (checked to the cycle by `tb_core.v` C8):
 
@@ -104,7 +111,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 
 | Address | What |
 |---|---|
-| 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 busy, bit1 rx valid), +8 RX |
+| 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 TX queue full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun), +8 RX |
 | 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out |
 | 0xF000_0050 | mailbox |
 | 0xF000_0060 | classifier table |
@@ -119,6 +126,12 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   the exact cycle check (C8) to work with freezes: expected = timing model + freeze cycles actually
   applied. Until then, one mutation is not caught: if the divider handed over its result while
   another freeze is active, it would silently divide again (right answer, ~34 cycles lost).
+- **Step 7, `.data` after reset:** the reset button restarts the program but the D-BRAM keeps what
+  the last run wrote, so initialised globals that a program changes are wrong on the second run.
+  Fix in crt0: keep a copy of `.data` in D-BRAM and copy it over `.data` at start (the core
+  can't read data out of I-BRAM).
+- **Step 6b results:** when the board run is done, write WNS, RAMB36/DSP/LUT counts and the
+  worst path here.
 - **Step 10:** check timing at 50 MHz (multipliers, load data -> forward -> ALU -> BRAM address),
   BRAM inference (RAMB36, not LUTs), `INIT_FILE` loading.
 

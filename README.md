@@ -4,7 +4,7 @@ A trading processor for the Digilent Nexys A7-100T FPGA board. Market messages c
 
 The processor is a 5-stage RV32IM pipeline written in plain Verilog-2001. It runs C programs compiled with a standard RISC-V GCC.
 
-Full design: the design PDF in `docs/`. How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full design: the design PDF in `docs/`. How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Putting it on the board: [`docs/BOARD.md`](docs/BOARD.md).
 
 ## Repository layout
 
@@ -18,7 +18,7 @@ rtl/orderbook/ order book
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
 rtl/mmio/      MMIO devices: UART registers, cycle counter, SYS (later: mailbox)
-rtl/top/       hft_soc.v (core + memories + devices); board top levels
+rtl/top/       hft_soc.v (core + memories + devices); top_board.v (the Nexys A7 wrapper)
 tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
@@ -26,7 +26,7 @@ sw/lib/        startup code, linker script, C helpers
 sw/programs/   C programs (one folder each)
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
-constraints/   pin files (.xdc)
+constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
 docs/          report, diagrams, verification plan
 build/         generated files, safe to delete
 results/       test logs and summaries
@@ -70,8 +70,12 @@ python model/rv32im_iss.py build/smoke/imem.hex build/smoke/dmem.hex   # run it 
 
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
 python model/gen_core_vectors.py         # remake the core test programs + expected answers
-python model/gen_core_vectors.py --rebuild-smoke   # also recompile the C smoke test (needs RISC-V GCC)
+python model/gen_core_vectors.py --rebuild-c   # also recompile the C programs (needs RISC-V GCC)
 python scripts/gen_headers.py            # after editing anything in rtl/include/
+
+vivado -mode batch -source scripts/build_board.tcl     # bitstream for the board (docs/BOARD.md)
+vivado -mode batch -source scripts/program_board.tcl   # load it over USB
+python scripts/board_check.py --port COM5               # compare the board's output with the model
 ```
 
 ## Contributing
@@ -90,6 +94,7 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 - [x] Step 4: hazard unit removed (no load-use stall); exact cycle-count check against a timing model
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
+- [ ] Step 6b: early board check: the system on the real board, output compared with the model (files ready, see `docs/BOARD.md`)
 - [ ] Step 7: the 5 C benchmarks
 - [ ] Step 8: feed memory + message parser
 - [ ] Step 9: order book (DEPTH parameter)

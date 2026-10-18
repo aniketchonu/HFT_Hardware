@@ -49,7 +49,8 @@ The golden models have their own tests too, because a wrong model would make us 
 
 - **Clock-domain / metastability problems.** Example: if `uart_rx` used the raw `rx` pin instead of its synchronised copy, every simulation would still pass. We confirmed this with a mutation. These need design review: every signal from outside the FPGA (UART RX pin, buttons) must go through a 2-flip-flop synchroniser.
 - **Timing closure.** A design can simulate perfectly and still fail at 50 MHz. Check Vivado's timing report after every synthesis: WNS must be ≥ 0.
-- **Pin assignments.** Checked on the board with the simple UART tests in `tests/board/`.
+- **Pin assignments.** Checked on the board: `scripts/board_check.py` (Step 6b, see [`BOARD.md`](BOARD.md)).
+- **The real clock (MMCM).** In simulation `top_board` divides the clock with a flip-flop; on the board an MMCM does it. The board check is what proves the MMCM setup.
 
 ## Current tests
 
@@ -70,7 +71,9 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, exit codes |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), exit codes |
+| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` (the program that goes on the board) twice, pressing the reset button in between; both runs must print exactly what the model printed |
+| `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
@@ -176,9 +179,23 @@ Known gaps:
   don't use them.
 - Illegal instructions are nops in the core (no traps); the ISS raises an error. Tests only
   use legal instructions.
-- Simulation says nothing about how Vivado maps `imem_bram` / `dmem_bram`. When the
-  top level is synthesized (Step 10), check the utilization report shows them as block
-  RAM (RAMB36), not LUTs.
+- Simulation says nothing about how Vivado maps `imem_bram` / `dmem_bram`.
+  `scripts/build_board.tcl` counts the RAMB36 cells after synthesis (8 expected) and prints it
+  in its summary. (A trial synthesis with the open-source Yosys tool gave 8 x RAMB36, 12 DSP48,
+  about 3,400 LUTs and no latches; Vivado's numbers will be a little different.)
+
+Mutation check (Step 6b), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| UART RX pin not connected to the system | top_board |
+| reset button ignored (only the clock lock resets) | top_board (B5) |
+| clock not divided | top_board (B2) |
+| LED3 on whenever finished (ignores the exit code) | top_board (B4) |
+| wrong exit-code bits on LED[15:8] | top_board (B4) |
+| LED1 always on | top_board (B1) |
+| `tb_soc` sends the RX bytes without waiting for the prompt | soc (board_check loses bytes) |
+| one byte of the board's output wrong | py_board_check |
 
 ## Adding a test
 
