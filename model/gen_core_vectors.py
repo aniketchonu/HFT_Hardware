@@ -21,12 +21,13 @@ Suites:
               Includes CSR instructions on mstatus/mtvec/mepc/mcause and branches /
               jumps to the very next instruction.
     smoke     the C program sw/programs/smoke, compiled. The saved copy is used;
-              --rebuild-smoke recompiles it (needs a RISC-V compiler).
+              --rebuild-c recompiles it (needs a RISC-V compiler).
     all       directed + random together (the freeze test runs this one)
     soc       programs for the full-system test tb_soc (real UART and counter):
-              soc_echo (receive bytes, send them back + 1), cycle_read, smoke
+              soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
+              board_check (the program for the board, sw/programs/board_check)
 
-The expected answers always come from the ISS. For smoke, the saved program
+The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
 when the timing model or the ISS changes, without recompiling anything.
 """
@@ -89,11 +90,15 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None):
     iss = ISS(prog, dmem)
     if rx_bytes is not None:
         pending = list(rx_bytes)
+        tx_before_rx = []                              # bytes printed before the first RX read
 
         def rx_model(addr):
             if addr == H.ADDR_UART + H.UART_STATUS_OFF:
-                return 2 if pending else 0             # bit1: a byte is waiting; TX never full
+                # bit1: a byte is waiting; bit2: TX idle (the model's TX is never full or busy)
+                return (2 if pending else 0) | 4
             if addr == H.ADDR_UART + H.UART_RX_OFF:
+                if not tx_before_rx:
+                    tx_before_rx.append(len(iss.result.uart))
                 return pending.pop(0) if pending else 0
             return None
         iss.mmio_read_hook = rx_model
@@ -113,6 +118,9 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None):
     write_cycles(d, r)
     if rx_bytes is not None:
         write_hex(d / "rx_bytes.hex", list(rx_bytes) + [0x100], 256)   # 0x100 marks the end
+        # the sender waits until this many bytes came out of TX (the program is then
+        # ready to receive; the board has a 1-byte RX register, so earlier bytes would be lost)
+        (d / "rx_wait.txt").write_text(f"{tx_before_rx[0] if tx_before_rx else 0}\n")
     return 2 * core_cycles(r) + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
@@ -532,34 +540,35 @@ def random_programs(n, seed, length):
 # ============================================================================
 # smoke: the compiled C program
 # ============================================================================
-def smoke(rebuild):
-    """Smoke suite. The saved vectors are used as they are, so running the tests
-    never changes files in the repo. They are rebuilt from the C source only with
-    --rebuild-smoke (needs a RISC-V compiler), or when none are saved yet."""
-    have = (OUT / "smoke" / "imem.hex").exists() and (OUT / "smoke.lst").exists()
+def compiled(name, rebuild, rx_bytes=None):
+    """Run a compiled C program from sw/programs/<name> and write its vector folder.
+    The saved program (imem.hex / dmem.hex in the vector folder) is used as it is, so
+    running the tests never changes the program in the repo; only its answers are
+    re-made by the ISS. It is recompiled only with --rebuild-c (needs a RISC-V
+    compiler), or when no saved copy exists yet. Returns the cycle limit, or None."""
+    have = (OUT / name / "imem.hex").exists()
     if have and not rebuild:
-        # same program, answers re-made by the ISS (no compiler needed)
-        prog = load_hex_words(OUT / "smoke" / "imem.hex")
-        dmem = load_hex_words(OUT / "smoke" / "dmem.hex")
-        limit = emit("smoke", prog, dmem, max_steps=5_000_000)
-        write_list("smoke", [("smoke", limit)])
-        print("smoke: saved program, answers re-made by the ISS (--rebuild-smoke to recompile)")
-        return
-    build = ROOT / "build/smoke"
-    r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), "smoke"], cwd=ROOT,
+        prog = load_hex_words(OUT / name / "imem.hex")
+        dmem = load_hex_words(OUT / name / "dmem.hex")
+        print(f"{name}: saved program, answers re-made by the ISS (--rebuild-c to recompile)")
+        return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes)
+    build = ROOT / "build" / name
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), name], cwd=ROOT,
                        capture_output=True, text=True)
     if r.returncode != 0 or not (build / "imem.hex").exists():
         if have:
-            print("smoke: could not compile (no RISC-V compiler?), keeping the saved vectors")
-            return
-        print("smoke: no RISC-V compiler and no saved vectors; the smoke suite will be empty")
-        write_list("smoke", [])
-        return
+            print(f"{name}: could not compile (no RISC-V compiler?), keeping the saved program")
+            return compiled(name, False, rx_bytes)
+        print(f"{name}: no RISC-V compiler and no saved program; left out")
+        return None
     prog = load_hex_words(build / "imem.hex")
     dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
-    limit = emit("smoke", prog, dmem, max_steps=5_000_000)
-    write_list("smoke", [("smoke", limit)])
-    print("smoke: rebuilt from sw/programs/smoke")
+    print(f"{name}: rebuilt from sw/programs/{name}")
+    return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes)
+
+
+# what board_check receives in the tests (scripts/board_check.py sends the same bytes)
+BOARD_RX = b"hello from the PC 0123456789 !?#\x04"
 
 
 def main():
@@ -568,7 +577,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
-    ap.add_argument("--rebuild-smoke", action="store_true", help="recompile sw/programs/smoke and remake its answers")
+    ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
+                    help="recompile the C programs (smoke, board_check) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -590,7 +600,9 @@ def main():
     write_list("all", [e for e in directed if e[0] not in TIMING_READERS] + entries)
 
     if not a.no_smoke:
-        smoke(a.rebuild_smoke)
+        limit = compiled("smoke", a.rebuild_c)
+        write_list("smoke", [("smoke", limit)] if limit else [])
+    board = compiled("board_check", a.rebuild_c, rx_bytes=BOARD_RX)
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
     prog, dmem, rx = soc_echo()
@@ -598,6 +610,8 @@ def main():
     soc += [e for e in directed if e[0] == "cycle_read"]
     if (OUT / "smoke.lst").exists():
         soc += [tuple(l.split()[:1] + [int(l.split()[1])]) for l in (OUT / "smoke.lst").read_text().splitlines() if l]
+    if board:
+        soc.append(("board_check", board))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

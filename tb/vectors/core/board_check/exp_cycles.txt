@@ -1,0 +1,3 @@
+32483
+343
+# 23709 instructions + 2 x 3488 taken branches/jumps + 1 x 343 MMIO reads + 33 x 44 divides + 3 pipeline fill

@@ -15,11 +15,14 @@
 //   S3 the bytes on the UART TX pin are exactly the bytes the model printed, in
 //      order (the testbench waits until the transmit queue has drained)
 //   S4 if the program folder has rx_bytes.hex, those bytes are sent into the RX
-//      pin (with random gaps) and no receive overrun happens
+//      pin (with random gaps) and no receive overrun happens. If it also has
+//      rx_wait.txt (N), sending starts only after N bytes came out of TX, the
+//      same way scripts/board_check.py waits for the prompt on the board
 //
 // Programs: soc_echo (receive 40 bytes, send each back + 1, using the status bits
 // like real software), cycle_read (cycle counter values, exit code = a measured
-// cycle difference), smoke (the C program, ~400 characters of output).
+// cycle difference), smoke (the C program, ~400 characters of output),
+// board_check (the program that goes on the board: timings + echo).
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
@@ -64,12 +67,13 @@ module tb_soc;
 
     // ---- RX feeder: sends rx_list[0..n_rx-1] with random gaps once feed_go is set ----
     reg [31:0] rx_list [0:255];
-    integer   n_rx = 0, seed = 5;
+    integer   n_rx = 0, rx_wait = 0, seed = 5;
     reg       feed_go = 0;
     integer   fi, fb, gap;
     initial begin
         forever begin
             wait (feed_go);
+            wait (n_got >= rx_wait);
             for (fi = 0; fi < n_rx; fi = fi + 1) begin
                 gap = $random(seed) & 255;
                 repeat (gap) @(negedge clk);
@@ -130,6 +134,13 @@ module tb_soc;
                 for (i = 0; i < 256; i = i + 1) rx_list[i] = 32'h100;
                 $readmemh(fname, rx_list);
                 while (n_rx < 256 && rx_list[n_rx] != 32'h100) n_rx = n_rx + 1;
+            end
+            rx_wait = 0;
+            $sformat(fname, "%0s/core/%0s/rx_wait.txt", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin
+                n = $fscanf(efd, "%d", rx_wait);
+                $fclose(efd);
             end
 
             repeat (4) @(negedge clk);
