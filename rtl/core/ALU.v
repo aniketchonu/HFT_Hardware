@@ -5,14 +5,13 @@ module ALU(
     input [31:0] Src1,
     input [31:0] Src2,
     input [4:0] ALU_Ctrl_op,
-    output reg [31:0] ALU_Result,
-    output Zero_Flag
+    output reg [31:0] ALU_Result
 );
+    // (HFT 6b: Zero_Flag removed; branches use their own comparator in BPU.v, see docs/TIMING_LOG.md T1)
     wire signed [31:0] Src1_Signed,Src2_Signed;
     reg signed [63:0] Mul_Result;
     assign Src1_Signed = Src1;
     assign Src2_Signed = Src2;
-    assign Zero_Flag = (ALU_Result==0);
 
     always @(*) begin
         // FIX (HFT Step 3): Mul_Result was only assigned in the MUL cases, so

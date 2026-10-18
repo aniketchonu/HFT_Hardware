@@ -81,9 +81,9 @@ module RISCV_CPU (
     wire [`OPCODE_WIDTH-1:0] Opcode;
     wire [`DATA_WIDTH-1:0]  Src1_Data, Src2_Data;
     wire [`DATA_WIDTH-1:0]  Src1, Src2;
+    wire [`DATA_WIDTH-1:0]  EX_Addr;
     wire [`DATA_WIDTH-1:0]  ALU_Result, EX_ALU_Result, MEM_ALU_Result, WB_ALU_Result;
     wire [4:0]              ALU_Ctrl_op;
-    wire                    Zero_Flag;
 
     wire [`DATA_WIDTH-1:0]  EX_PC_Plus_4, MEM_PC_Plus_4, WB_PC_Plus_4;
     reg  [`DATA_WIDTH-1:0]  EX_Mem_W_Data;       // aligned store data (byte-replicated)
@@ -116,7 +116,7 @@ module RISCV_CPU (
     assign IF_Instr   = imem_rdata;      // imem_raddr is assigned below, after Next_PC
 
     // Data memory interface
-    assign dmem_raddr = cache_stall ? MEM_ALU_Result : EX_ALU_Result;
+    assign dmem_raddr = cache_stall ? MEM_ALU_Result : EX_Addr;
     assign dmem_addr  = MEM_ALU_Result;
     assign dmem_wdata = MEM_Mem_W_Data;
     assign dmem_wstrb = MEM_Mem_W_Strb;
@@ -149,7 +149,7 @@ module RISCV_CPU (
     always @(*) begin
         case (EX_Funct3)
             3'b000: begin  // SB — store byte
-                case (EX_ALU_Result[1:0])
+                case (EX_Addr[1:0])
                     2'b00: EX_Mem_W_Strb = 4'b0001;
                     2'b01: EX_Mem_W_Strb = 4'b0010;
                     2'b10: EX_Mem_W_Strb = 4'b0100;
@@ -159,7 +159,7 @@ module RISCV_CPU (
                                  Src2_Data[7:0], Src2_Data[7:0]};
             end
             3'b001: begin  // SH — store halfword
-                EX_Mem_W_Strb = EX_ALU_Result[1] ? 4'b1100 : 4'b0011;
+                EX_Mem_W_Strb = EX_Addr[1] ? 4'b1100 : 4'b0011;
                 EX_Mem_W_Data = {Src2_Data[15:0], Src2_Data[15:0]};
             end
             default: begin // SW (3'b010) — store word; also covers non-store funct3
@@ -172,7 +172,7 @@ module RISCV_CPU (
     // FIX (HFT Step 1): the RISC-V spec says JALR clears bit 0 of its target
     // (rs1 + imm). The old code used the raw sum, so an odd target left the PC odd and every
     // later link value (ra) came out 1 too big. Found by tb_core directed/jal_jalr.
-    wire [`PC_WIDTH-1:0] EX_Target = {EX_ALU_Result[`PC_WIDTH-1:1], 1'b0};
+    wire [`PC_WIDTH-1:0] EX_Target = EX_Branch ? PC_Plus_Imm : {EX_Addr[`PC_WIDTH-1:1], 1'b0};
 
     // PC select (HFT Step 3: no branch prediction; Step 4: no load-use stall).
     // Every taken branch or jump is resolved in EX and costs exactly 2 cycles (the
@@ -202,6 +202,12 @@ module RISCV_CPU (
     assign Src2_Data = (Forward_B == 2'b00) ? EX_Rs2_Data :
                        (Forward_B == 2'b01) ? WB_Data : MEM_Data;
     assign Src2 = (EX_ALU_src2) ? EX_Imm : Src2_Data;
+
+    // Address adder (HFT Step 6b timing fix, docs/TIMING_LOG.md T1). Load/store address,
+    // JALR target (rs1 + imm) and JAL target (PC + imm). The ALU computes the same sum, but
+    // its result mux also carries the multiplier, which made the next-address paths into
+    // both block RAMs too slow for 50 MHz. Same values, same cycles, shorter path.
+    assign EX_Addr = Src1 + EX_Imm;
 
     assign EX_ALU_Result = (EX_Branch)  ? PC_Plus_Imm :
                            (EX_CSR_en)  ? CSR_R_Data  :
@@ -365,8 +371,7 @@ module RISCV_CPU (
         .Src1        (Src1),
         .Src2        (Src2),
         .ALU_Ctrl_op (ALU_Ctrl_op),
-        .ALU_Result  (ALU_Result),
-        .Zero_Flag   (Zero_Flag)
+        .ALU_Result  (ALU_Result)
     );
 
     ALU_Control ALU_Control_Unit (
@@ -378,8 +383,8 @@ module RISCV_CPU (
     );
 
     BPU Branch_Processing_Unit (
-        .ALU_Result0 (ALU_Result[0]),
-        .Zero_Flag   (Zero_Flag),
+        .Src1_Data   (Src1_Data),
+        .Src2_Data   (Src2_Data),
         .Funct3      (EX_Funct3),
         .EX_Branch   (EX_Branch),
         .EX_PC       (EX_PC),
