@@ -35,6 +35,7 @@ The golden model says what the answer should be. Hardware is compared against it
 - `book_model.py`: the order book after every message: levels, counts, counters, last trade (Step 9)
 - `market_model.py`: the feed unit + book as the core sees them through MMIO, to the clock cycle; the ISS uses it (Step 10)
 - `lanes_model.py`: the feed split into three lanes (class table, queues, three books), clock edge by clock edge, also when lanes are held and queues fill up (Step 12)
+- `multi_iss.py`: three ISS cores in lockstep sharing one RAM through the arbiter: which core gets it on which cycle, how long each waits (Step 14)
 - coming: lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -83,6 +84,9 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing (three lanes since Step 13): when a message shows in its lane's book (START + 4 + i), each lane gets its stocks, ignored stocks counted, the class looked up at the hand-over, done and drop counts, STATUS bit0 per lane (a change on the read's edge wins), TIN per lane with a counter restart, TOUT, stop (the hand-over on the stop edge is lost), restart, CFG empties one lane only, COUNT 0 |
 | `py_book_demo_ref` | `model/book_demo_ref.py --check` | book_demo's expected book (`book_exp.h`) is up to date with the demo feed and the Python models |
 | `py_lanes_check_ref` | `model/lanes_check_ref.py --check` | lanes_check's expected books (`lanes_exp.h`) are up to date with the demo feed and the lanes model |
+| `py_multi_iss` | `model/tests/test_multi_iss.py` | The three-core model on hand-worked programs: no shared access = same as one core, two at once (H first, L one cycle later), all three every cycle (H, L, M, ... one access per cycle), a load sees an earlier store, a store with a divide behind it asks 33 cycles later, cycles = alone + cycles waited |
+| `arbiter3` | `tb/mem/tb_arbiter3.v` | The arbiter against a model every cycle: every request pattern, two and three cores asking every cycle (they take turns), 60,000 random cycles, one grant per cycle, never more than 2 waiting cycles in a row, reset |
+| `tri_core` | `tb/top/tb_tri_core.v` | Three real cores, each with its own I-BRAM and D-BRAM, sharing `shared_ram.v`: 13 cases (all three on one word, back-to-back stores from all three, message passing by polling, stores with divides behind them, 8 random) against `multi_iss.py`: each core's exit cycle and number of waiting cycles exact, registers, all three D-BRAMs, the shared RAM; one grant per cycle, no write while frozen, one read strobe per load, never more than 2 waiting cycles |
 | `market_regs` | `tb/mmio/tb_market_regs.v` | Feed, class table and three lanes through the MMIO bus: address decode (feed, classifier, lanes L / M / H are ours, nothing else), per lane CFG / LEVEL / SIGNAL (1/2 kept, TOUT = the cycle of the write, others ignored; only lane L pulses stamp_out), a whole run with stocks 3 / 6 / 9 in lanes L / M / H: every register and level of each lane equal to Python, IGN, one book change per message of the lane's stock, TIN = cycle of the last change; STATUS bit0 per lane (another lane's change or read doesn't touch it, only a strobed read clears it, a change on the read's edge wins); START empties all books, CFG one; class table read / write |
 | `py_lanes_model` | `model/tests/test_lanes_model.py` | The three-lane model on hand-worked feeds: lane and edge of every message (START + 4 + i), dropped words leave gaps, a full queue makes the feed wait and nothing is lost, a held lane doesn't stop the others until its queue is full, ignored stocks never wait, table bit layout |
 | `classifier` | `tb/feed/tb_classifier.v` | Class table: reset = all ignore, each symbol set alone to L / M / H, 2,000 random writes with read-back and all 32 lookups after each, a write to one word leaves the other alone, reset |
@@ -347,6 +351,25 @@ Mutation check (Step 13), each one fails at least one test:
 Also fixed in Step 13: `run_tests.py` reported a failing Python test as SKIP when its number of
 passing cases ended in 0 ("10 passed" contains "0 passed"). A file now counts as SKIP only when all
 of its cases were skipped and nothing failed.
+
+Mutation check (Step 14), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| core: a load takes its data while told to wait | tri_core |
+| core: read strobe also while waiting | tri_core |
+| core: a store asks while a divide holds it | tri_core |
+| core: a load keeps asking after taking its data | tri_core |
+| core: the divider hands over its result while another freeze is on (open since Step 5) | tri_core |
+| arbiter: fixed priority only | arbiter3, tri_core |
+| arbiter: only "waited last cycle" first (the first version: M starves) | arbiter3, tri_core |
+| arbiter: L before H | arbiter3, tri_core |
+| shared RAM: always writes at core L's address | tri_core |
+| shared RAM: losers not frozen | tri_core |
+| model: a store with a divide behind asks at once | py_multi_iss, tri_core |
+| model: ask edge one cycle early | py_multi_iss |
+| ISS: counter restart ignores a divide right behind the store | core_directed |
+| ISS: market store ignores a divide right behind it | soc |
 
 ## Adding a test
 
