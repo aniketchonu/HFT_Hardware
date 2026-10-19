@@ -132,3 +132,24 @@ arbiter on the D-BRAM, MMIO devices) can push this path over. Watch WNS after ev
 If it goes negative again, that's a new entry (T2). Options then, in order: stronger Vivado
 directives; MUL takes 2 cycles (+1 x MUL in the timing formula); 40 MHz clock (25 ns,
 cycle counts unchanged, MMCM divide 25 instead of 20, UART 347 clocks per bit).
+
+---
+
+## Step 11 check: the full system (feed unit + order book on the bus)
+
+**Status:** OK, no new failure (no T2)
+**Build:** Step 11, `build_board.tcl -tclargs book_demo`, Vivado 2025.2
+
+| | Step 6b (after T1) | Step 11 (full Phase 0 system) |
+|---|---|---|
+| WNS | +0.269 ns | **+0.364 ns** |
+| WHS (hold) | +0.085 ns | +0.144 ns |
+| LUTs / FFs | 2,891 / 2,138 | 4,939 / 2,871 |
+| RAMB36 / RAMB18 | 8 / 0 | 10 / 0 (the feed memory, 1024 x 64, is 2 RAMB36) |
+| DSP48 / latches | 12 / 0 | 12 / 0 |
+| worst path | `u_dmem/mem_reg_3` -> `MEM_ALU_Result_reg[26]/D` | `u_dmem/mem_reg_2` -> `MEM_ALU_Result_reg[3]/D` |
+
+The worst path is still the core's own load -> forwarding -> multiplier -> EX/MEM register. The
+new hardware (price compares in the book, the market register read mux) has more slack than
+that, so adding it didn't hurt; the small gain is just a different placement. The margin is
+still thin, so the T1 advice stands: watch WNS after every build in Phase 1.

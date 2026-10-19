@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 10 done in simulation (feed + book on MMIO, book_demo, 31 tests pass); Vivado build of `book_demo` to run, then Step 11 (board).
+Last updated: Step 11 done. **Phase 0 is complete**: book_demo and benchmarks run on the board, output identical to the model (2 runs each); full system meets 50 MHz (WNS +0.364 ns). 31 tests pass. Phase 1 not started.
 
 ---
 
@@ -69,12 +69,12 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 7 | the 5 C benchmarks (add, sub, sort, fib, xor) + small C library (`memcpy`, `memset`, `memcmp`, `strlen`, tiny `printf`, link `-lgcc`) + `.data` reload at every start | done (21 tests); board run moved to Step 11 (no hardware changed) |
 | 8 | feed BRAM (1024 x 64) + message parser | done (25 tests): `rtl/feed/` feed_bram, msg_parser, feed_unit; not on MMIO yet |
 | 9 | order book `#(DEPTH)` (8 for Phase 0) | done (28 tests): `rtl/orderbook/` order_book + book_side, DEPTH 4/8/16 tested; not on MMIO yet |
-| 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | done in simulation (31 tests): `market_regs.v`, cycle-exact market model in the ISS, `book_demo`; Vivado build (timing, BRAM) to run |
-| 11 | on the board | |
+| 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | done (31 tests): `market_regs.v`, cycle-exact market model in the ISS, `book_demo`; Vivado build done in Step 11 |
+| 11 | on the board: Vivado build of the full system + book_demo, benchmarks, board_check | done: 50 MHz met (WNS +0.364 ns), 10 RAMB36, 0 latches; book_demo (726 bytes) and benchmarks (516 bytes) = model byte for byte, 2 runs each; board_check = model. **Phase 0 complete** |
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
 
-## 5. The base core today (after Step 10)
+## 5. The base core today (after Step 11, end of Phase 0)
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
@@ -143,7 +143,8 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 - `hal.h`: `feed_start/stop/status`, `book_follow/status/bid/ask/depth/last/counters/level/signal`,
   `cycles_tin/tout`.
 - Yosys trial synthesis of the whole `hft_soc` (book_demo images): about 5,500 LUTs (9%), 2,900 FFs,
-  8 RAMB36 + 3 RAMB18, 12 DSP48, no latches. Vivado to confirm (timing!).
+  8 RAMB36 + 3 RAMB18, 12 DSP48, no latches. **Vivado (Step 11): 4,939 LUTs, 2,871 FFs, 10 RAMB36
+  (the feed memory became 2 RAMB36), 12 DSP48, 0 latches, WNS +0.364 ns, WHS +0.144 ns at 50 MHz.**
 - The pretend UART in the ISS and `tb_core` reads STATUS = 4 (queue not full, TX idle), so
   `uart_flush()` finishes there too.
 - C programs must return 0 (all self-checks passed); `gen_core_vectors.py` refuses them otherwise.
@@ -177,17 +178,14 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   the exact cycle check (C8) to work with freezes: expected = timing model + freeze cycles actually
   applied. Until then, one mutation is not caught: if the divider handed over its result while
   another freeze is active, it would silently divide again (right answer, ~34 cycles lost).
-- **Step 11 board run also covers Step 7:** build + load `benchmarks`, then
-  `board_check.py --prog benchmarks --runs 2`. Expected: 516 bytes, identical in both runs (cycle
-  numbers in section 5). Also rebuild and re-run `board_check`: its program changed (new crt0), its
-  printed numbers must not.
-- **Step 10 Vivado build (to do):** `build_board.tcl -tclargs book_demo`: WNS must stay >= 0 at 50 MHz
-  with the book in (new paths: book_side price compares -> insert position -> level muxes, and book
-  -> MMIO read mux -> core). BRAM summary must say OK (8 RAMB36 + the feed). If timing fails: entry
-  T2 in `docs/TIMING_LOG.md`.
-- **Step 11 board run:** `book_demo` (`board_check.py --prog book_demo --runs 2`, 726 bytes),
-  `benchmarks` (`--runs 2`, 516 bytes), and `board_check` once more (its program changed in Step 7,
-  its numbers must not).
+- **Step 11 results (Phase 0 done):** Vivado 2025.2, `build_board.tcl -tclargs book_demo`:
+  **WNS +0.364 ns, WHS +0.144 ns, 50 MHz met**, 10 RAMB36 + 0 RAMB18, 12 DSP48, 4,939 LUTs,
+  2,871 FFs, 0 latches. Worst path: D-BRAM read (`u_dmem/mem_reg_2`) -> ... ->
+  `EX_MEM_inst/MEM_ALU_Result_reg[3]` (the same load -> multiplier path as in 6b, a bit more margin).
+  The book did not make timing worse. Board: `book_demo` PASSED (726 bytes, 2 runs identical:
+  34 changes, 13 decisions, latency 16..33 cycles, final book = Python), `benchmarks` PASSED
+  (516 bytes, 5 of 5, 2 runs identical, so the `.data` reload works on the board), `board_check`
+  printed the model's numbers (2 / 5012 / 6013 / 401 / 16507). No T2 needed.
 - **Crossed books (fixed in Step 10):** `feed_gen.py` now trades away a crossing level instead of adding
   a crossing order, and puts broken checksums only on adds, so neither the full book nor the hardware
   book (a subset of it) ever crosses. Strategies may assume best bid < best ask when both sides exist.
@@ -195,8 +193,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   8 RAMB36, 12 DSP48, 2,891 LUTs, 2,138 FFs, 0 latches. Worst path now load -> multiplier ->
   EX/MEM register (thin margin, watch it). Board run: `board_check.py` PASSED (all 265 bytes,
   including the 5 cycle counts, identical to the model).
-- **Step 10:** check timing at 50 MHz (multipliers, load data -> forward -> ALU -> BRAM address),
-  BRAM inference (RAMB36, not LUTs), `INIT_FILE` loading.
+- **Step 10/11:** timing at 50 MHz, BRAM inference, `INIT_FILE` loading: all checked in Step 11 (above).
 
 ## 8. Decisions (and why)
 

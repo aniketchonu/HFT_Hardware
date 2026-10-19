@@ -106,8 +106,10 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
 - [x] Step 6b: early board check: runs on the real board at 50 MHz, output identical to the model byte for byte (see `docs/BOARD.md`; timing fixes in `docs/TIMING_LOG.md`)
-- [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (board run together with Step 11)
+- [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (run on the board in Step 11)
 - [x] Step 8: feed memory (1024 messages) + message parser: bad messages dropped, 1 message per cycle, fixed latency (`rtl/feed/`)
 - [x] Step 9: order book for one stock: best DEPTH price levels per side (DEPTH 4/8/16 tested), every message in 1 cycle (`rtl/orderbook/`)
-- [x] Step 10: feed unit + order book on the core's MMIO bus, `book_demo` (the core trading one stock, book change -> decision in 16-33 cycles), cycle-exact model of it all (simulation done; Vivado build next)
-- [ ] Step 11: on the board
+- [x] Step 10: feed unit + order book on the core's MMIO bus, `book_demo` (the core trading one stock, book change -> decision in 16-33 cycles), cycle-exact model of it all
+- [x] Step 11: on the board: `book_demo` and `benchmarks` print exactly what the model says, byte for byte, 2 runs each; the full system meets 50 MHz (WNS +0.364 ns, 4,939 LUTs, 10 block RAMs)
+
+**Phase 0 is done.** The next phases (more cores, the three lanes, risk checks) are described in [`docs/DESIGN.md`](docs/DESIGN.md) and not started yet.

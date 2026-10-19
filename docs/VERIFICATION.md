@@ -54,6 +54,7 @@ The golden models have their own tests too, because a wrong model would make us 
 - **Clock-domain / metastability problems.** Example: if `uart_rx` used the raw `rx` pin instead of its synchronised copy, every simulation would still pass. We confirmed this with a mutation. These need design review: every signal from outside the FPGA (UART RX pin, buttons) must go through a 2-flip-flop synchroniser.
 - **Timing closure.** A design can simulate perfectly and still fail at 50 MHz. Check Vivado's timing report after every synthesis: WNS must be ≥ 0.
 - **Pin assignments.** Checked on the board: `scripts/board_check.py` (Step 6b, see [`BOARD.md`](BOARD.md)).
+- **Board results (Step 11).** `board_check`, `benchmarks` and `book_demo` all print on the board exactly what the model prints, byte for byte (`benchmarks` and `book_demo` twice, with the reset button in between). See [`BOARD.md`](BOARD.md).
 - **The real clock (MMCM).** In simulation `top_board` divides the clock with a flip-flop; on the board an MMCM does it. The board check is what proves the MMCM setup.
 
 ## Current tests

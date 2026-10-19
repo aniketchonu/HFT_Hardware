@@ -160,6 +160,39 @@ book demo: PASS (book = Python model)
 The decision counts and latencies only come out the same as the model if the board's
 timing is exactly what the design says, cycle for cycle.
 
+## Results on our board (Step 11)
+
+Vivado 2025.2, Nexys A7-100T, 50 MHz:
+
+| Program | Board output | Bytes |
+|---|---|---|
+| `board_check` | same as the model, including the 5 cycle counts | 265 |
+| `benchmarks` | same as the model, 5 of 5 passed, both runs identical | 516 |
+| `book_demo` | same as the model, book = Python, both runs identical | 726 |
+
+Build of the full system (`book_demo`): WNS +0.364 ns, WHS +0.144 ns, 10 RAMB36, 12 DSP48,
+4,939 LUTs, 2,871 flip-flops, 0 latches.
+
+## Running from Ubuntu (WSL) on Windows
+
+Windows Vivado has no `vivado.exe` on the WSL path; its launcher is `vivado.bat`, which has to
+be started through `cmd.exe`. Find it once (recent versions install to `C:\AMDDesignTools`,
+older ones to `C:\Xilinx`), then use it for every build and programming run:
+
+```
+V=$(ls /mnt/c/AMDDesignTools/*/Vivado/bin/vivado.bat /mnt/c/Xilinx/Vivado/*/bin/vivado.bat 2>/dev/null | head -1)
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/build_board.tcl -tclargs book_demo"
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/program_board.tcl -tclargs book_demo"
+python.exe scripts/board_check.py --port COM10 --prog book_demo --runs 2
+```
+
+Use `python.exe` (Windows Python) for `board_check.py`: the COM ports belong to Windows.
+Run everything from the repository folder (`/mnt/d/...`), so `cmd.exe` starts in the same folder.
+
+**Always give the program name to `program_board.tcl`.** Without it, it loads `board_check`'s
+bitstream, and `board_check.py --prog book_demo` then fails with "HFT board check" on the board's
+side of the diff.
+
 ## Running another program
 
 Any program folder in `tb/vectors/core/` works, for example the C smoke test:
@@ -177,6 +210,7 @@ python scripts/board_check.py --port COM5 --prog smoke
 | "Nothing came from the board" | wrong COM port, another program has the port open, bitstream not loaded, or the button wasn't pressed in time |
 | LED1 stays off | the clock didn't lock, or the reset button is stuck |
 | text arrives but is garbage | wrong baud rate in a terminal program (must be 115200) |
+| the board prints "HFT board check" when you checked another program | `program_board.tcl` was run without the program name, so it loaded `board_check` |
 | the cycle numbers differ by a little | the board does not match the timing model: keep the output, this is exactly what the check is for |
 | `program_board.tcl` finds no board | cable drivers missing (re-run Vivado's installer and tick "Install Cable Drivers"), or the board is off |
 
