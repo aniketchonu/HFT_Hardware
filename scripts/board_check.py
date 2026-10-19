@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-board_check.py - check the real board against the Python model (Step 6b).
+board_check.py - check the real board against the Python model (Step 6b, 7).
 
     python scripts/board_check.py --list               # which serial ports are there
     python scripts/board_check.py --port COM5          # run the check (board_check program)
+    python scripts/board_check.py --port COM5 --prog benchmarks --runs 2
     python scripts/board_check.py --port COM5 --prog smoke
     python scripts/board_check.py --dry-run            # just print what the board should say
     python scripts/board_check.py --selftest           # test this script with a pretend board
@@ -17,6 +18,10 @@ What it does:
      that the board takes exactly the number of cycles the model says.
   4. if the program receives bytes (rx_bytes.hex), sends them once the board is
      ready (after rx_wait.txt bytes of output) and checks the echo too
+  5. with --runs N, asks for the button N times and checks every run. Each run
+     must print exactly the same bytes: pressing reset restarts the program
+     without reloading the memories, so this shows a program doesn't depend on
+     what the last run left behind (crt0.S puts .data back, Step 7)
 Prints BOARD CHECK PASSED or BOARD CHECK FAILED (with the lines that differ).
 
 Needs pyserial:  pip install pyserial
@@ -78,11 +83,11 @@ def read_until(port, buf, want_len, timeout):
     return buf
 
 
-def run_check(port, prog, exp, rx, wait, press_prompt=True, timeout=30.0, quiet_s=5.0):
+def run_check(port, prog, exp, rx, wait, press_prompt=True, timeout=30.0, quiet_s=5.0, label=""):
     """returns (ok, what the board said)"""
     port.reset_input_buffer()
     if press_prompt:
-        print("Press the red CPU RESET button on the board now ...", flush=True)
+        print(f"Press the red CPU RESET button on the board now{label} ...", flush=True)
     got = bytearray()
     # skip anything before the program's first byte (e.g. the end of an earlier run)
     first = exp[:1]
@@ -108,10 +113,25 @@ def show(text):
     return text.decode("ascii", errors="replace").replace("\r", "\\r")
 
 
-def report(prog, exp, got):
+def run_all(port_for_run, prog, exp, rx, wait, runs=1, press_prompt=True, timeout=30.0, quiet_s=5.0):
+    """run the check `runs` times (reset button before each). port_for_run(k) gives the
+    port for run k (the same real port every time; a fresh pretend board in the self-test).
+    Returns (all runs ok, [what the board said in each run])."""
+    gots = []
+    for k in range(runs):
+        label = f" (run {k + 1} of {runs})" if runs > 1 else ""
+        ok, got = run_check(port_for_run(k), prog, exp, rx, wait, press_prompt, timeout, quiet_s, label)
+        gots.append(got)
+        if not ok:
+            break
+    return len(gots) == runs and all(g == exp for g in gots), gots
+
+
+def report(prog, exp, got, runs=1):
     if got == exp:
         print(show(got), end="" if got.endswith(b"\n") else "\n")
-        print(f"BOARD CHECK PASSED: {len(got)} bytes from the board, all exactly as the model says ({prog})")
+        times = f", {runs} runs, identical" if runs > 1 else ""
+        print(f"BOARD CHECK PASSED: {len(got)} bytes from the board, all exactly as the model says ({prog}{times})")
         return True
     if not got:
         print("Nothing came from the board. Check: right COM port, board programmed, button pressed,")
@@ -155,8 +175,8 @@ class FakeBoard:
 
 
 def selftest():
-    exp, rx, wait = expected("board_check")
     errors = 0
+    exp, rx, wait = expected("board_check")
     cases = [("exact output", None, b"", True),
              ("junk before the reset", None, b"zz\x00", True),
              ("one byte wrong in the timings", wait - 40, b"", False),
@@ -167,7 +187,22 @@ def selftest():
                             timeout=0.5, quiet_s=0.3)
         sent_ok = bytes(board.sent) == rx or not want
         good = ok == want and sent_ok
-        print(f"{'ok  ' if good else 'FAIL'} {name}: check said {'pass' if ok else 'fail'}")
+        print(f"{'ok  ' if good else 'FAIL'} board_check, {name}: check said {'pass' if ok else 'fail'}")
+        errors += not good
+
+    # benchmarks, two runs (Step 7): the second run must print exactly the same
+    exp, rx, wait = expected("benchmarks")
+    cycles_digit = exp.index(b" cycles") - 1           # last digit of the first cycle count
+    cases = [("2 runs, both right", [None, None], True),
+             ("2 runs, a cycle count wrong in run 1", [cycles_digit, None], False),
+             ("2 runs, a cycle count wrong in run 2 only", [None, cycles_digit], False),
+             ("2 runs, last byte wrong in run 2 only", [None, len(exp) - 1], False)]
+    for name, corrupt, want in cases:
+        boards = [FakeBoard(exp, rx, wait, c) for c in corrupt]
+        ok, _ = run_all(lambda k: boards[k], "benchmarks", exp, rx, wait, runs=2, press_prompt=False,
+                        timeout=0.5, quiet_s=0.3)
+        good = ok == want
+        print(f"{'ok  ' if good else 'FAIL'} benchmarks, {name}: check said {'pass' if ok else 'fail'}")
         errors += not good
     print("TEST PASSED" if errors == 0 else "TEST FAILED")
     return 1 if errors else 0
@@ -180,6 +215,7 @@ def main():
     ap.add_argument("--list", action="store_true", help="list serial ports and stop")
     ap.add_argument("--dry-run", action="store_true", help="print what the board should print and stop")
     ap.add_argument("--selftest", action="store_true", help="test this script against a pretend board")
+    ap.add_argument("--runs", type=int, default=1, help="press reset this many times, every run must match (default 1)")
     ap.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the reset button")
     a = ap.parse_args()
 
@@ -203,8 +239,15 @@ def main():
     if not a.port:
         sys.exit("give the port with --port (see --list)")
     with serial.Serial(a.port, BAUD, bytesize=8, parity="N", stopbits=1, timeout=0.2) as port:
-        ok, got = run_check(port, a.prog, exp, rx, wait, timeout=a.timeout)
-    sys.exit(0 if report(a.prog, exp, got) else 1)
+        ok, gots = run_all(lambda k: port, a.prog, exp, rx, wait, runs=max(1, a.runs), timeout=a.timeout)
+    for k, got in enumerate(gots):
+        if got != exp:                              # the first run that went wrong
+            if a.runs > 1:
+                print(f"run {k + 1} of {a.runs}:")
+            report(a.prog, exp, got)
+            sys.exit(1)
+    report(a.prog, exp, gots[-1], len(gots))
+    sys.exit(0)
 
 
 if __name__ == "__main__":

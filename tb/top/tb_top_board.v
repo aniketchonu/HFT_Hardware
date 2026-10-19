@@ -5,8 +5,9 @@
 // WHY: tb_soc already checks the system. This checks the board wrapper on top of
 // it, the parts that only exist on the board: the 100 -> 50 MHz clock, the reset
 // button + clock-lock synchroniser, which UART pin is which, and the LEDs. It runs
-// board_check, the exact program that goes on the board, twice (the second time
-// after pressing the reset button, like you would on the board).
+// the two programs that go on the board, board_check and benchmarks (Step 7), each
+// one twice: the memories are loaded once, like the bitstream does, and the second
+// run starts with a press of the reset button, like you would on the board.
 //
 // (In simulation the MMCM is replaced by a divide-by-2 flip-flop, see top_board.v.)
 //
@@ -18,7 +19,10 @@
 //   B4 at the end: LED2 (finished) and LED3 (exit 0) on, LED[15:8] = exit code;
 //      also once with a non-zero exit code (LED3 off, code on LED[15:8])
 //   B5 pressing the button clears the LEDs; the second run prints exactly the
-//      same bytes again (the program doesn't depend on memory left by run 1)
+//      same bytes again. benchmarks sorts an array in .data, so this only works
+//      because crt0.S copies .data back from its saved copy at every start (Step 7):
+//      without that, the second sort finds the array already sorted, takes fewer
+//      cycles and prints a different number
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
@@ -54,6 +58,7 @@ module tb_top_board;
 
     // ---- expected output + bytes to send (from the model) ----
     reg [8*512-1:0] vec_dir, fname;
+    reg [8*64-1:0]  prog;
     reg [7:0]  exp_b [0:MAXB-1];
     reg [31:0] rx_list [0:255];
     reg [31:0] load_buf [0:4095];
@@ -108,7 +113,7 @@ module tb_top_board;
                     if (errors < 4) $display("  run %0d byte %0d: %h, want %h", run, i, got_b[i], exp_b[i]);
                     fail("B3 UART byte differs");
                 end
-            $display("run %0d: %0d bytes out, %0d bytes in, LEDs %b", run, n_got, n_rx, LED);
+            $display("%0s run %0d: %0d bytes out, %0d bytes in, LEDs %b", prog, run, n_got, n_rx, LED);
         end
     endtask
 
@@ -119,41 +124,65 @@ module tb_top_board;
         $finish;
     end
 
+    // load a program into the memories (the board build bakes the same files in)
+    // and read what the model says it prints
+    task load_prog(input [8*64-1:0] name);
+        begin
+            prog = name;
+            for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0000_0013;
+            $sformat(fname, "%0s/core/%0s/imem.hex", vec_dir, prog); $readmemh(fname, load_buf);
+            for (i = 0; i < 4096; i = i + 1) dut.u_soc.u_imem.mem[i] = load_buf[i];
+            for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0;
+            $sformat(fname, "%0s/core/%0s/dmem.hex", vec_dir, prog); $readmemh(fname, load_buf);
+            for (i = 0; i < 4096; i = i + 1) dut.u_soc.u_dmem.mem[i] = load_buf[i];
+            // expected UART bytes + exit code
+            n_exp = 0; exp_exit = 32'hXXXX_XXXX;
+            $sformat(fname, "%0s/core/%0s/exp_mmio.txt", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd == 0) begin
+                $display("FAIL cannot open %0s (run python model/gen_core_vectors.py)", fname);
+                $display("TEST FAILED");
+                $finish;
+            end
+            while (!$feof(efd)) begin
+                n = $fscanf(efd, "%h %h %h\n", e_addr, e_size, e_data);
+                if (n == 3) begin
+                    if (e_addr == 32'hF000_0000 && n_exp < MAXB) begin exp_b[n_exp] = e_data[7:0]; n_exp = n_exp + 1; end
+                    if (e_addr == 32'hF000_00F0) exp_exit = e_data;
+                end
+            end
+            $fclose(efd);
+            // bytes to send, if the program receives any
+            n_rx = 0;
+            for (i = 0; i < 256; i = i + 1) rx_list[i] = 32'h100;
+            $sformat(fname, "%0s/core/%0s/rx_bytes.hex", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin
+                $fclose(efd);
+                $readmemh(fname, rx_list);
+                while (n_rx < 256 && rx_list[n_rx] != 32'h100) n_rx = n_rx + 1;
+            end
+            rx_wait = 0;
+            $sformat(fname, "%0s/core/%0s/rx_wait.txt", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin n = $fscanf(efd, "%d", rx_wait); $fclose(efd); end
+            if (n_exp < 100) fail("expected output looks wrong (old vectors?)");
+        end
+    endtask
+
+    // B5: press the button (program finished), check the LEDs are cleared
+    task press_button;
+        begin
+            CPU_RESETN = 0;
+            repeat (10) @(negedge clk);
+            if (LED[1] !== 1'b0 || LED[2] !== 1'b0 || LED[15:8] !== 8'd0) fail("B5 LEDs not cleared by the button");
+        end
+    endtask
+
     initial begin
         if (!$value$plusargs("VECDIR=%s", vec_dir)) vec_dir = "tb/vectors";
-        // program into the memories (the board build bakes the same files in)
-        for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0000_0013;
-        $sformat(fname, "%0s/core/board_check/imem.hex", vec_dir); $readmemh(fname, load_buf);
-        for (i = 0; i < 4096; i = i + 1) dut.u_soc.u_imem.mem[i] = load_buf[i];
-        for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0;
-        $sformat(fname, "%0s/core/board_check/dmem.hex", vec_dir); $readmemh(fname, load_buf);
-        for (i = 0; i < 4096; i = i + 1) dut.u_soc.u_dmem.mem[i] = load_buf[i];
-        // expected UART bytes + exit code
-        n_exp = 0; exp_exit = 32'hXXXX_XXXX;
-        $sformat(fname, "%0s/core/board_check/exp_mmio.txt", vec_dir);
-        efd = $fopen(fname, "r");
-        if (efd == 0) begin
-            $display("FAIL cannot open %0s (run python model/gen_core_vectors.py)", fname);
-            $display("TEST FAILED");
-            $finish;
-        end
-        while (!$feof(efd)) begin
-            n = $fscanf(efd, "%h %h %h\n", e_addr, e_size, e_data);
-            if (n == 3) begin
-                if (e_addr == 32'hF000_0000 && n_exp < MAXB) begin exp_b[n_exp] = e_data[7:0]; n_exp = n_exp + 1; end
-                if (e_addr == 32'hF000_00F0) exp_exit = e_data;
-            end
-        end
-        $fclose(efd);
-        for (i = 0; i < 256; i = i + 1) rx_list[i] = 32'h100;
-        $sformat(fname, "%0s/core/board_check/rx_bytes.hex", vec_dir); $readmemh(fname, rx_list);
-        n_rx = 0;
-        while (n_rx < 256 && rx_list[n_rx] != 32'h100) n_rx = n_rx + 1;
-        rx_wait = 0;
-        $sformat(fname, "%0s/core/board_check/rx_wait.txt", vec_dir);
-        efd = $fopen(fname, "r");
-        if (efd != 0) begin n = $fscanf(efd, "%d", rx_wait); $fclose(efd); end
-        if (n_exp < 100 || n_rx < 2) fail("expected output looks wrong (old vectors?)");
+        load_prog("board_check");
+        if (n_rx < 2) fail("board_check has no RX bytes (old vectors?)");
 
         // B1: button held for a while (the clock locks meanwhile)
         repeat (100) @(posedge CLK100MHZ);
@@ -165,11 +194,14 @@ module tb_top_board;
         if ($time - cyc != 20) fail("B2 core clock period is not 20 ns");
 
         run_once(1);
+        press_button;
+        run_once(2);
 
-        // B5: press the button in the middle of nothing (program finished), then again
-        CPU_RESETN = 0;
-        repeat (10) @(negedge clk);
-        if (LED[1] !== 1'b0 || LED[2] !== 1'b0 || LED[15:8] !== 8'd0) fail("B5 LEDs not cleared by the button");
+        // the benchmarks, the same way: loaded once, run, button, run again
+        press_button;
+        load_prog("benchmarks");
+        run_once(1);
+        press_button;
         run_once(2);
 
         // B4 with a non-zero exit code (board_check exits with 0 when all is well, so

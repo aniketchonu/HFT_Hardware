@@ -22,7 +22,8 @@
 // Programs: soc_echo (receive 40 bytes, send each back + 1, using the status bits
 // like real software), cycle_read (cycle counter values, exit code = a measured
 // cycle difference), smoke (the C program, ~400 characters of output),
-// board_check (the program that goes on the board: timings + echo).
+// board_check (the program that goes on the board: timings + echo),
+// benchmarks (the 5 C benchmarks and the C library, Step 7).
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //

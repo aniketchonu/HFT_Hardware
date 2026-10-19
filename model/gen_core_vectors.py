@@ -11,7 +11,8 @@ Writes, under tb/vectors/core/:
     <program>/exp_regs.hex   x0..x31 at the end (from the ISS)
     <program>/exp_dmem.hex   D-BRAM at the end
     <program>/exp_mmio.txt   every MMIO write in order: "addr size data"
-    directed.lst / random.lst / all.lst / smoke.lst   which programs each suite runs + cycle limit
+    directed.lst / random.lst / all.lst / smoke.lst / bench.lst / soc.lst
+                             which programs each suite runs + cycle limit
 
 Suites:
     directed  hand-written programs, one per pipeline danger (load-use, forwarding,
@@ -22,14 +23,20 @@ Suites:
               jumps to the very next instruction.
     smoke     the C program sw/programs/smoke, compiled. The saved copy is used;
               --rebuild-c recompiles it (needs a RISC-V compiler).
+    bench     the 5 C benchmarks, sw/programs/benchmarks (add, sub, sort, fib, xor;
+              Step 7). Saved copy used, like smoke.
     all       directed + random together (the freeze test runs this one)
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
-              board_check (the program for the board, sw/programs/board_check)
+              board_check (the program for the board, sw/programs/board_check),
+              benchmarks
 
 The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
 when the timing model or the ISS changes, without recompiling anything.
+The C programs check themselves; if one of them ends with a non-zero exit code on
+the ISS (a failed self-check), this script stops with an error, so a broken program
+or library can't become the "expected" answer.
 """
 import argparse
 import random
@@ -84,9 +91,10 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None):
+def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False):
     """run prog on the ISS and write the vector folder. Returns the cycle limit.
-    rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them."""
+    rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them.
+    must_pass: the program checks itself (C programs); exit code must be 0."""
     iss = ISS(prog, dmem)
     if rx_bytes is not None:
         pending = list(rx_bytes)
@@ -105,6 +113,9 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None):
     r = iss.run(max_steps)
     if r.reason != "exit":
         raise SystemExit(f"{name}: the ISS stopped with '{r.reason}' instead of SYS_EXIT - generator bug")
+    if must_pass and r.exit_code != 0:
+        raise SystemExit(f"{name}: the program's own checks failed on the ISS (exit code {r.exit_code}).\n"
+                         f"What it printed:\n{r.uart}")
     d = OUT / name
     d.mkdir(parents=True, exist_ok=True)
     write_hex(d / "imem.hex", prog, IWORDS)
@@ -551,20 +562,23 @@ def compiled(name, rebuild, rx_bytes=None):
         prog = load_hex_words(OUT / name / "imem.hex")
         dmem = load_hex_words(OUT / name / "dmem.hex")
         print(f"{name}: saved program, answers re-made by the ISS (--rebuild-c to recompile)")
-        return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes)
+        return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True)
     build = ROOT / "build" / name
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), name], cwd=ROOT,
                        capture_output=True, text=True)
     if r.returncode != 0 or not (build / "imem.hex").exists():
+        if "No RISC-V compiler" not in r.stdout + r.stderr:
+            # there is a compiler, but the program didn't build: that is a real error
+            raise SystemExit(f"{name}: compile failed\n{r.stdout}{r.stderr}")
         if have:
-            print(f"{name}: could not compile (no RISC-V compiler?), keeping the saved program")
+            print(f"{name}: no RISC-V compiler, keeping the saved program")
             return compiled(name, False, rx_bytes)
         print(f"{name}: no RISC-V compiler and no saved program; left out")
         return None
     prog = load_hex_words(build / "imem.hex")
     dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
     print(f"{name}: rebuilt from sw/programs/{name}")
-    return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes)
+    return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True)
 
 
 # what board_check receives in the tests (scripts/board_check.py sends the same bytes)
@@ -578,7 +592,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -603,6 +617,8 @@ def main():
         limit = compiled("smoke", a.rebuild_c)
         write_list("smoke", [("smoke", limit)] if limit else [])
     board = compiled("board_check", a.rebuild_c, rx_bytes=BOARD_RX)
+    bench = compiled("benchmarks", a.rebuild_c)
+    write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
     prog, dmem, rx = soc_echo()
@@ -612,6 +628,8 @@ def main():
         soc += [tuple(l.split()[:1] + [int(l.split()[1])]) for l in (OUT / "smoke.lst").read_text().splitlines() if l]
     if board:
         soc.append(("board_check", board))
+    if bench:
+        soc.append(("benchmarks", bench))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

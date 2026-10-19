@@ -1,0 +1,3 @@
+38917
+527
+# 27763 instructions + 2 x 4025 taken branches/jumps + 1 x 527 MMIO reads + 33 x 78 divides + 3 pipeline fill

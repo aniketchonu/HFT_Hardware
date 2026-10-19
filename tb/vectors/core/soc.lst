@@ -1,4 +1,5 @@
 soc_echo 1494
 cycle_read 350
-smoke 34874
-board_check 65166
+smoke 35124
+board_check 65184
+benchmarks 78034

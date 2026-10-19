@@ -10,8 +10,9 @@ Memory map follows rtl/include/mmio_map.vh (through model/hw_defs.py):
     I-BRAM  0x0000_0000  instructions only (a data load/store there is an error,
                          because in hardware the data port can't reach I-BRAM)
     D-BRAM  0x0001_0000  data
-    MMIO    0xFxxx_xxxx  devices: UART TX prints, SYS_EXIT stops the program,
-                         CYCLE reads the instruction count, everything else is logged
+    MMIO    0xFxxx_xxxx  devices: UART TX prints, UART STATUS says "TX idle" (bit2, never
+                         full), SYS_EXIT stops the program, CYCLE answers with the
+                         timing model; every write is logged
 
 Use from Python:
     iss = ISS.from_hex("build/smoke/imem.hex", "build/smoke/dmem.hex")
@@ -177,7 +178,7 @@ class ISS:
             if v is not None:
                 return v & MASK32
         if addr == H.ADDR_UART + H.UART_STATUS_OFF:
-            return 0                                   # never busy in the model
+            return 4                                   # bit2 TX idle: the model's TX is never full or busy
         if addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:
             v = self.model_cycles() + CYCLE_READ_OFFSET - self.cycle_base
             self.cycle_hi = (v >> 32) & MASK32

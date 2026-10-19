@@ -12,7 +12,7 @@ needed). What is tested:
   4. loads sign/zero-extend, stores write only the right bytes
   5. x0 stays 0 even when written
   6. errors are raised for misaligned access and for data access to I-BRAM
-  7. MMIO: UART TX collects text, SYS_EXIT stops with the exit code
+  7. MMIO: UART TX collects text, STATUS says TX idle, SYS_EXIT stops with the exit code
   8. the compiled smoke program passes (skipped if no RISC-V compiler)
 """
 import random
@@ -181,6 +181,15 @@ def test_uart_and_exit():
     check_eq(r.uart, "Hi", "uart text")
     check_eq((r.reason, r.exit_code), ("exit", 42), "exit")
     check_eq(iss.x[5], 0, "stopped right after SYS_EXIT")
+
+
+def test_uart_status_never_busy():
+    """STATUS reads 4: TX queue never full (bit0 = 0), TX idle (bit2 = 1), nothing
+    received (bit1 = 0). With bit2 set, uart_flush() in C finishes (Step 7)."""
+    prog = li(1, H.ADDR_UART) + [I(H.UART_STATUS_OFF, 1, 2, 6, 0x03)] \
+        + li(1, H.ADDR_SYS) + [S(0, 6, 1, 2)]                 # lw x6, STATUS; exit code = x6
+    r = ISS(prog + [EBREAK]).run(100)
+    check_eq((r.reason, r.exit_code), ("exit", 4), "STATUS value")
 
 
 # ---------- 7. helpers used by the core tests ----------

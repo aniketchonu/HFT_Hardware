@@ -20,7 +20,7 @@
 //   I-BRAM : rtl/mem/imem_bram.v, 16 KB at 0x0000_0000, 1-cycle synchronous read
 //   D-BRAM : rtl/mem/dmem_bram.v, 16 KB at 0x0001_0000, 1-cycle read, byte writes
 //   MMIO   : pretend devices, on purpose: UART TX logs the byte, UART STATUS is never
-//            busy, SYS_ID, CYCLE (+HI latch, write clears; same as the real counter),
+//            busy (reads 4: queue not full, TX idle, like the ISS), SYS_ID, CYCLE (+HI latch, write clears; same as the real counter),
 //            SYS_EXIT ends the program. The rest reads 0. With a never-busy UART the
 //            timing is exact, so this testbench checks the pipeline to the cycle.
 //            The real devices are tested by tb_mmio_devices.v and tb_soc.v.
@@ -102,7 +102,7 @@ module tb_core;
     reg [31:0] cycle_hi;
     always @(*) begin
         case (mmio_addr)
-            A_UART_STATUS: mmio_rd = 32'h0;              // UART never busy here
+            A_UART_STATUS: mmio_rd = 32'h4;              // UART never busy here: queue not full, TX idle (bit2)
             A_SYS_ID:      mmio_rd = SYS_ID_VALUE;
             A_CYCLE:       mmio_rd = cycle_count[31:0];
             A_CYCLE_HI:    mmio_rd = cycle_hi;

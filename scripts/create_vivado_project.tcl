@@ -105,7 +105,16 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_smoke]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=smoke" -objects [get_filesets sim_core_smoke]
 
-# soc: full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, exit code vs ISS
+# core_bench: core vs ISS: the 5 C benchmarks (add, sub, sort, fib, xor) + C library, exact cycle count
+create_fileset -simset sim_core_bench
+add_files -fileset sim_core_bench [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_bench]
+set_property top tb_core [get_filesets sim_core_bench]
+set_property top_lib xil_defaultlib [get_filesets sim_core_bench]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_bench]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=bench" -objects [get_filesets sim_core_bench]
+
+# soc: full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, benchmarks, exit code vs ISS
 create_fileset -simset sim_soc
 add_files -fileset sim_soc [file join $root tb/top/tb_soc.v]
 set_property include_dirs $inc [get_filesets sim_soc]
@@ -114,7 +123,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_soc]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_soc]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_soc]
 
-# top_board: board top level through its pins: clock /2, reset button + lock, UART pins, LEDs; board_check run twice
+# top_board: board top level through its pins: clock /2, reset button + lock, UART pins, LEDs; board_check and benchmarks, each run twice
 create_fileset -simset sim_top_board
 add_files -fileset sim_top_board [file join $root tb/top/tb_top_board.v]
 set_property include_dirs $inc [get_filesets sim_top_board]
