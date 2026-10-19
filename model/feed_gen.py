@@ -3,7 +3,10 @@
 feed_gen.py - make a test market feed for the feed BRAM.
 
 Every message is consistent: a cancel or trade only removes quantity that is
-really sitting in the book at that price and side. Each symbol belongs to a
+really sitting in the book at that price and side. The book never crosses (a bid
+at or above the best ask, or an ask at or below the best bid): when the price has
+moved so far that a new order would cross, the step becomes a trade that takes out
+the crossing level on the other side instead, like an exchange matching it (Step 10). Each symbol belongs to a
 volatility class, and its price moves like that class:
     L (low)  : small wobble around a fixed average   -> mean reversion lane
     M (mid)  : slow steady trend up or down           -> momentum lane
@@ -18,7 +21,7 @@ Outputs (default folder: tb/vectors/feed):
 Examples:
     python model/feed_gen.py                       # 1024 messages, seed 1
     python model/feed_gen.py --n 200 --seed 7
-    python model/feed_gen.py --bad-every 50        # every 50th msg has a bad checksum
+    python model/feed_gen.py --bad-every 50        # a bad checksum about every 50th msg (adds only)
 """
 import argparse
 import csv
@@ -68,16 +71,26 @@ class SymbolState:
     def spread_ticks(self):
         return {CLASS_L: 1, CLASS_M: 3, CLASS_H: 8}.get(self.cls, 2)
 
-    def new_add(self):
+    def plan_add(self):
+        """side, price, qty of the next new order (not placed yet)"""
         r = self.rng
         side = r.choice((BID, ASK))
         gap = self.spread_ticks() * (1 + r.randint(0, 5))
         price = self.mid - gap if side == BID else self.mid + gap
         price = max(1, min(0xFFFF, price))
-        qty = r.randint(1, 500)
+        return side, price, r.randint(1, 500)
+
+    def crossing(self, side, price):
+        """the best level on the other side that this order would cross, or None"""
+        if side == BID:
+            asks = [p for p in self.levels[ASK] if p <= price]
+            return (ASK, min(asks)) if asks else None
+        bids = [p for p in self.levels[BID] if p >= price]
+        return (BID, max(bids)) if bids else None
+
+    def place(self, side, price, qty):
         book = self.levels[side]
         book[price] = min(0xFFFF, book.get(price, 0) + qty)
-        return side, price, qty
 
     def remove(self, side, price, qty):
         book = self.levels[side]
@@ -92,14 +105,23 @@ def generate(n, seed, n_symbols, bad_every=0):
     syms = [SymbolState(s, classes[s], rng) for s in range(n_symbols)]
     rows = []
     oid = 0
+    bad_pending = False
     for i in range(n):
         st = rng.choice(syms)
         st.step_price()
         live = [(sd, p) for sd in (BID, ASK) for p in st.levels[sd]]
         roll = rng.random()
         if not live or roll < 0.6:
-            side, price, qty = st.new_add()
-            mtype = ADD
+            side, price, qty = st.plan_add()
+            cross = st.crossing(side, price)
+            if cross:                                   # matched: trade out the crossing level
+                side, price = cross
+                qty = st.levels[side][price]
+                mtype = TRADE
+                st.remove(side, price, qty)
+            else:
+                st.place(side, price, qty)
+                mtype = ADD
         else:
             side, price = rng.choice(live)
             have = st.levels[side][price]
@@ -108,7 +130,14 @@ def generate(n, seed, n_symbols, bad_every=0):
             st.remove(side, price, qty)
         oid = (oid + 1) & 0xFFFF
         m = Msg(mtype, side, st.sym, oid, price, qty)
-        bad = bad_every > 0 and (i + 1) % bad_every == 0
+        # a broken checksum goes on the Nth message if it is an add, else on the next add:
+        # a dropped add only means a level is missing (later cancels of it are counted),
+        # but a dropped cancel or trade would leave a stale level that can cross the book
+        if bad_every > 0 and (i + 1) % bad_every == 0:
+            bad_pending = True
+        bad = bad_pending and mtype == ADD
+        if bad:
+            bad_pending = False
         rows.append((m, m.pack(corrupt_checksum=bad), not bad))
     return rows, classes
 
@@ -139,7 +168,8 @@ def main(argv=None):
     ap.add_argument("--n", type=int, default=FEED_BRAM_DEPTH, help="number of messages (max 1024 for the BRAM)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--symbols", type=int, default=12, help="how many symbols are traded (max 32)")
-    ap.add_argument("--bad-every", type=int, default=0, help="corrupt the checksum of every Nth message")
+    ap.add_argument("--bad-every", type=int, default=0,
+                    help="corrupt the checksum of every Nth message (the next add if it isn't one)")
     ap.add_argument("--out", default=str(ROOT / "tb/vectors/feed"))
     a = ap.parse_args(argv)
     if not 1 <= a.symbols <= 32:

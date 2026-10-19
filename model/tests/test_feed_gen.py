@@ -7,7 +7,8 @@ good hardware look bad. What is tested:
   2. a cancel or trade never removes more than is resting at that price/side
      (we replay the feed into a simple book and check nothing goes negative)
   3. all three message types and all three classes appear
-  4. --bad-every N corrupts exactly every Nth checksum and nothing else
+  4. --bad-every N corrupts one checksum per N messages, only on adds
+  5. the book never crosses (best bid < best ask)
   5. the class table has 32 entries; unused symbols are 'ignore'
   6. prices of a high-volatility symbol jump much more than a low-volatility one
   7. the output files are written in the format $readmemh expects
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from minitest import check, check_eq, run_tests
 from feed_gen import CLASS_H, CLASS_IGNORE, CLASS_L, CLASS_M, generate, main
-from msg import ADD, CANCEL, TRADE, unpack
+from msg import ADD, ASK, BID, CANCEL, TRADE, unpack
 
 
 def test_same_seed_same_feed():
@@ -42,6 +43,23 @@ def test_book_never_goes_negative():
     check(all(v >= 0 for v in book.values()), "negative level")
 
 
+def test_book_never_crosses():
+    """after every message, each symbol's best bid is below its best ask (Step 10)"""
+    rows, _ = generate(1024, seed=4, n_symbols=12)
+    book = {}
+    for m, _, _ in rows:
+        lv = book.setdefault((m.symbol, m.side), {})
+        if m.mtype == ADD:
+            lv[m.price] = lv.get(m.price, 0) + m.qty
+        else:
+            lv[m.price] -= m.qty
+            if lv[m.price] == 0:
+                del lv[m.price]
+        bids, asks = book.get((m.symbol, BID), {}), book.get((m.symbol, ASK), {})
+        if bids and asks:
+            check(max(bids) < min(asks), f"symbol {m.symbol} crossed: bid {max(bids)} ask {min(asks)}")
+
+
 def test_all_types_and_classes_present():
     rows, classes = generate(1000, seed=1, n_symbols=12)
     types = {m.mtype for m, _, _ in rows}
@@ -50,13 +68,23 @@ def test_all_types_and_classes_present():
     check_eq(used_classes, {CLASS_L, CLASS_M, CLASS_H}, "classes")
 
 
-def test_bad_every_corrupts_exactly_those():
-    rows, _ = generate(300, seed=3, n_symbols=12, bad_every=7)
-    for i, (m, word, ok_flag) in enumerate(rows):
-        _, ok = unpack(word)
-        should_be_bad = (i + 1) % 7 == 0
-        check_eq(ok, not should_be_bad, f"message {i} checksum")
+def test_bad_every_corrupts_only_adds():
+    """--bad-every N: one broken checksum per N messages, always on an add (the Nth
+    message, or the next add after it), so a dropped message never leaves a stale level"""
+    n_every = 7
+    rows, _ = generate(300, seed=2, n_symbols=6, bad_every=n_every)
+    bad = [i for i, (m, w, ok) in enumerate(rows) if not ok]
+    check(len(bad) >= 300 // n_every - 2, "too few broken checksums")
+    pending = False
+    for i, (m, w, ok_flag) in enumerate(rows):
+        _, ok = unpack(w)
         check_eq(ok_flag, ok, f"message {i} flag")
+        if (i + 1) % n_every == 0:
+            pending = True
+        should_be_bad = pending and m.mtype == ADD
+        check_eq(ok, not should_be_bad, f"message {i} checksum")
+        if should_be_bad:
+            pending = False
 
 
 def test_class_table_shape():

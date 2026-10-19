@@ -28,6 +28,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H  # noqa: E402
+from market_model import LOAD_EDGE as MARKET_LOAD_EDGE, STORE_EDGE as MARKET_STORE_EDGE  # noqa: E402
+from market_model import Market, owns as market_owns  # noqa: E402
 
 MASK32 = 0xFFFF_FFFF
 REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
@@ -141,6 +143,19 @@ class ISS:
         self.mmio_read_hook = None     # optional fn(addr) -> value or None (None: normal model)
         self.cycle_base = 0            # cycle counter model (see CYCLE_READ_OFFSET)
         self.cycle_hi = 0
+        self.restarts = []             # edges where the program restarted the counter
+        self.t_out = 0                 # TOUT register (a decision was written to SIGNAL)
+        self.market = None             # optional market_model.Market: feed unit + order book (Step 10)
+
+    def attach_market(self, feed_words):
+        """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed"""
+        self.market = Market(feed_words)
+        return self.market
+
+    def counter_base(self, edge):
+        """the cycle counter shows edge - counter_base(edge) after that edge"""
+        b = [r for r in self.restarts if r <= edge]
+        return b[-1] if b else 0
 
     @classmethod
     def from_hex(cls, imem_hex, dmem_hex=None):
@@ -187,6 +202,14 @@ class ISS:
             return self.cycle_hi
         if addr == H.ADDR_SYS + H.SYS_ID_OFF:
             return H.SYS_ID_VALUE
+        if self.market is not None:
+            s = self.model_cycles() + MARKET_LOAD_EDGE
+            if market_owns(addr):
+                return self.market.read(addr, s, self.counter_base) & MASK32
+            if addr == H.ADDR_CYCLE + H.CYCLE_TIN_OFF:
+                return self.market.t_in(s, self.counter_base) & MASK32
+        if addr == H.ADDR_CYCLE + H.CYCLE_TOUT_OFF:
+            return self.t_out & MASK32
         return 0
 
     def _mmio_write(self, addr, value, size):
@@ -196,6 +219,11 @@ class ISS:
             self.result.uart += chr(value & 0xFF)
         elif addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:          # any write restarts the counter
             self.cycle_base = self.model_cycles() + CYCLE_CLEAR_OFFSET
+            self.restarts.append(self.cycle_base)
+        elif self.market is not None and market_owns(addr):
+            t = self.model_cycles() + MARKET_STORE_EDGE
+            if self.market.write(addr, value, t, self.counter_base) == "stamp_out":
+                self.t_out = (t - 1) - self.counter_base(t - 1)
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
             self.result.exit_code = value
             self.result.reason = "exit"
