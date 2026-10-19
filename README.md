@@ -13,7 +13,7 @@ rtl/include/   message format + address map (the only place they're defined)
 rtl/core/      the processor (5-stage RV32IM pipeline); see rtl/core/CHANGES.md
 rtl/mem/       instruction and data memory (block RAM)
 rtl/periph/    UART
-rtl/feed/      feed memory, message parser (later: classifier, dispatcher)
+rtl/feed/      feed memory, message parser, feed unit (later: classifier, dispatcher)
 rtl/orderbook/ order book
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
@@ -71,6 +71,7 @@ python model/rv32im_iss.py build/smoke/imem.hex build/smoke/dmem.hex   # run it 
 python model/bench_ref.py                # remake the benchmark data + answers (sw/programs/benchmarks/bench_data.*)
 
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
+python model/gen_feed_vectors.py         # remake the feed unit test data + answers (tb/vectors/feed_test/)
 python model/gen_core_vectors.py         # remake the core test programs + expected answers
 python model/gen_core_vectors.py --rebuild-c   # also recompile the C programs (needs RISC-V GCC)
                                                # and save them; do this after changing any C file
@@ -101,8 +102,8 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
 - [x] Step 6b: early board check: runs on the real board at 50 MHz, output identical to the model byte for byte (see `docs/BOARD.md`; timing fixes in `docs/TIMING_LOG.md`)
-- [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (simulation done; board run in `docs/BOARD.md`)
-- [ ] Step 8: feed memory + message parser
+- [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (board run together with Step 11)
+- [x] Step 8: feed memory (1024 messages) + message parser: bad messages dropped, 1 message per cycle, fixed latency (`rtl/feed/`)
 - [ ] Step 9: order book (DEPTH parameter)
 - [ ] Step 10: order book on MMIO + top level
 - [ ] Step 11: on the board

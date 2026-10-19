@@ -31,6 +31,7 @@ The golden model says what the answer should be. Hardware is compared against it
 - `feed_gen.py`: realistic test feeds, where every cancel and trade matches something resting in the book
 - `rv32im_iss.py`: an RV32IM instruction simulator, the reference for the core
 - `bench_ref.py`: the inputs and right answers for the 5 C benchmarks (Step 7), worked out in plain Python
+- `feed_model.py`: what the feed unit must hand to the order book, in order, and its drop counters (Step 8)
 - coming: order book model, lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -68,6 +69,10 @@ The golden models have their own tests too, because a wrong model would make us 
 | `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
 | `sync_fifo` | `tb/periph/tb_sync_fifo.v` | FIFO against a model every cycle: full/empty edges, write when full and read when empty ignored, same-edge read+write when full and when empty, reset, 30,000 random cycles |
 | `mmio_devices` | `tb/mmio/tb_mmio_devices.v` | UART: 16-byte TX queue (17 bytes accepted, rest dropped; 100 bytes with polling, none lost), RX byte + status bits, no RX read while the core is frozen, overrun; cycle counter exact to the cycle, HI latch, clear; time stamps; SYS_EXIT pulse; read-only and unmapped addresses |
+| `py_feed_model` | `model/tests/test_feed_model.py` | Feed model rules on hand-worked words (good, bad checksum, reserved type, both, all zeros), order and counters of a run, COUNT cut to 1024, saturating counters, 2,000 random words agree with `msg.py`, the generated vectors agree with the model |
+| `feed_bram` | `tb/feed/tb_feed_bram.v` | Feed memory: 0 at power-up, exactly 1-cycle read, all 1024 words, `re` = 0 holds the output, 5,000 random cycles |
+| `msg_parser` | `tb/feed/tb_msg_parser.v` | Parser: reset, hand-written words without Python, busy book (output holds, nothing taken), flush and clear, 4,000 Python words (good / bad checksum / reserved / junk) with random gaps and a random book against a scoreboard, 1 per cycle with 1-cycle latency, counters stop at 255 / 65,535 |
+| `feed_unit` | `tb/feed/tb_feed_unit.v` | Feed memory + parser + registers against `feed_model.py`: 7 runs (COUNT 0, 1, 5, 100, 1024, 1024 with a slow book, 2000 -> 1024) with a scoreboard; with the book always ready the timing is exact (message i on edge START + 3 + i, done after START + COUNT + 3); offered message steady while the book is busy; `stamp_in` exactly on hand-overs; STATUS / COUNT read-back; stop while a message waits (nothing more comes out); restart in the middle |
 | `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
@@ -230,6 +235,23 @@ Mutation check (Step 7), each one fails at least one test:
 | an expected answer in `bench_data.h` changed by hand | py_bench_ref (file out of date) |
 | `tb_core`'s pretend STATUS reads 0 again (not the ISS's value) | core_directed, core_random, core_bench |
 | the board's second run differs from the first | py_board_check |
+
+Mutation check (Step 8), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| checksum leaves out one byte | msg_parser, feed_unit |
+| reserved type let through | msg_parser, feed_unit |
+| parser takes a word while its output is still waiting | msg_parser, feed_unit |
+| bad-checksum counter wraps instead of stopping | msg_parser |
+| price field one bit off | msg_parser, feed_unit |
+| feed starts at message 1 | feed_unit |
+| COUNT cut to 1023 | feed_unit |
+| feed memory read again while the parser is busy (message overwritten) | feed_unit |
+| done before the last message has left | feed_unit |
+| stop doesn't drop the message waiting for the book | feed_unit (F4) |
+| feed memory ignores `re` | feed_bram, feed_unit |
+| `stamp_in` on every offer instead of every hand-over | feed_unit |
 
 ## Adding a test
 

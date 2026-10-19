@@ -55,6 +55,11 @@ Every market message is one 64-bit word:
 The master copy of this layout is `rtl/include/msg_format.vh`; C and Python copies
 are generated from it.
 
+For the demo, the feed is stored in a block RAM on the chip (1024 messages, loaded with
+the bitstream). The feed unit plays it into the order book at up to one message per
+cycle. Its parser checks every message first: a wrong checksum or the reserved type is
+dropped and counted, so the order book never sees a broken message.
+
 ### The three lanes
 
 Stocks are split by symbol, never by price, because one stock's order book has to
