@@ -11,4 +11,4 @@ loop 1472
 branch_next 308
 csr 280
 div 5532
-cycle_read 350
+cycle_read 424
