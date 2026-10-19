@@ -48,6 +48,7 @@ LOG_DIR = ROOT / "results/logs"
 CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "rtl/core").glob("*.v")) \
     + ["rtl/mem/imem_bram.v", "rtl/mem/dmem_bram.v"]
 CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
+FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 
 TESTS = [
     {"name": "headers",
@@ -85,6 +86,22 @@ TESTS = [
      "about": "UART queue/RX/status bits, exact cycle counter + HI latch + clear, time stamps, SYS_EXIT, unmapped addresses",
      "tb": "tb/mmio/tb_mmio_devices.v",
      "src": ["rtl/mmio/mmio_devices.v", "rtl/periph/sync_fifo.v", "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"]},
+    {"name": "py_feed_model",
+     "about": "feed model: checksum/reserved rules, counters, COUNT cut, hand-worked cases, agrees with msg.py",
+     "cmd": [PY, "model/tests/test_feed_model.py"]},
+    {"name": "feed_bram",
+     "about": "feed memory 1024 x 64: exactly 1-cycle read, all 1024 words, re = 0 holds, 5000 random cycles",
+     "pre": [FEED_VECTORS],
+     "tb": "tb/feed/tb_feed_bram.v", "src": ["rtl/feed/feed_bram.v"]},
+    {"name": "msg_parser",
+     "about": "parser vs Python on 4000 words (bad checksums, reserved, junk), busy book, flush/clear, 1-cycle latency, counters saturate",
+     "pre": [FEED_VECTORS],
+     "tb": "tb/feed/tb_msg_parser.v", "src": ["rtl/feed/msg_parser.v"]},
+    {"name": "feed_unit",
+     "about": "feed unit vs Python: 7 runs (COUNT 0..2000, busy book), exact timing START+3+i, STATUS, stop, restart",
+     "pre": [FEED_VECTORS],
+     "tb": "tb/feed/tb_feed_unit.v",
+     "src": ["rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v"]},
     {"name": "div_unit",
      "about": "divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random",
      "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v"], "inc": ["rtl/core"]},

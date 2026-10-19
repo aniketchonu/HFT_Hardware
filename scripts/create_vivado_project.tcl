@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -68,6 +68,33 @@ set_property top tb_mmio_devices [get_filesets sim_mmio_devices]
 set_property top_lib xil_defaultlib [get_filesets sim_mmio_devices]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_mmio_devices]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_mmio_devices]
+
+# feed_bram: feed memory 1024 x 64: exactly 1-cycle read, all 1024 words, re = 0 holds, 5000 random cycles
+create_fileset -simset sim_feed_bram
+add_files -fileset sim_feed_bram [file join $root tb/feed/tb_feed_bram.v]
+set_property include_dirs $inc [get_filesets sim_feed_bram]
+set_property top tb_feed_bram [get_filesets sim_feed_bram]
+set_property top_lib xil_defaultlib [get_filesets sim_feed_bram]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_feed_bram]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_feed_bram]
+
+# msg_parser: parser vs Python on 4000 words (bad checksums, reserved, junk), busy book, flush/clear, 1-cycle latency, counters saturate
+create_fileset -simset sim_msg_parser
+add_files -fileset sim_msg_parser [file join $root tb/feed/tb_msg_parser.v]
+set_property include_dirs $inc [get_filesets sim_msg_parser]
+set_property top tb_msg_parser [get_filesets sim_msg_parser]
+set_property top_lib xil_defaultlib [get_filesets sim_msg_parser]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_msg_parser]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_msg_parser]
+
+# feed_unit: feed unit vs Python: 7 runs (COUNT 0..2000, busy book), exact timing START+3+i, STATUS, stop, restart
+create_fileset -simset sim_feed_unit
+add_files -fileset sim_feed_unit [file join $root tb/feed/tb_feed_unit.v]
+set_property include_dirs $inc [get_filesets sim_feed_unit]
+set_property top tb_feed_unit [get_filesets sim_feed_unit]
+set_property top_lib xil_defaultlib [get_filesets sim_feed_unit]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_feed_unit]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_feed_unit]
 
 # div_unit: divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random
 create_fileset -simset sim_div_unit
