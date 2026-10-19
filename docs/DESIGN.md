@@ -60,6 +60,17 @@ the bitstream). The feed unit plays it into the order book at up to one message 
 cycle. Its parser checks every message first: a wrong checksum or the reserved type is
 dropped and counted, so the order book never sees a broken message.
 
+### The order book
+
+An order book keeps, for one stock, the best price levels on each side: for each
+price, how much is waiting to be bought (bids, highest price first) or sold (asks,
+lowest price first). Our book keeps price levels, not single orders: in our feed a
+cancel or a trade names a side and a price and takes quantity away there, so the
+order id isn't needed. A side holds DEPTH levels (8 in Phase 0; 16 / 8 / 4 for the
+three lanes later). When a full side gets a better price, its worst level falls out.
+Every message is applied in exactly one clock cycle, wherever its price lands, so the
+book never slows the feed down and the time from message to updated book is fixed.
+
 ### The three lanes
 
 Stocks are split by symbol, never by price, because one stock's order book has to

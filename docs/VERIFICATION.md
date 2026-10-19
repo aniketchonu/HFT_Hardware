@@ -32,7 +32,8 @@ The golden model says what the answer should be. Hardware is compared against it
 - `rv32im_iss.py`: an RV32IM instruction simulator, the reference for the core
 - `bench_ref.py`: the inputs and right answers for the 5 C benchmarks (Step 7), worked out in plain Python
 - `feed_model.py`: what the feed unit must hand to the order book, in order, and its drop counters (Step 8)
-- coming: order book model, lane models (EMA, momentum slope, jump detector, risk)
+- `book_model.py`: the order book after every message: levels, counts, counters, last trade (Step 9)
+- coming: lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
 
@@ -73,6 +74,9 @@ The golden models have their own tests too, because a wrong model would make us 
 | `feed_bram` | `tb/feed/tb_feed_bram.v` | Feed memory: 0 at power-up, exactly 1-cycle read, all 1024 words, `re` = 0 holds the output, 5,000 random cycles |
 | `msg_parser` | `tb/feed/tb_msg_parser.v` | Parser: reset, hand-written words without Python, busy book (output holds, nothing taken), flush and clear, 4,000 Python words (good / bad checksum / reserved / junk) with random gaps and a random book against a scoreboard, 1 per cycle with 1-cycle latency, counters stop at 255 / 65,535 |
 | `feed_unit` | `tb/feed/tb_feed_unit.v` | Feed memory + parser + registers against `feed_model.py`: 7 runs (COUNT 0, 1, 5, 100, 1024, 1024 with a slow book, 2000 -> 1024) with a scoreboard; with the book always ready the timing is exact (message i on edge START + 3 + i, done after START + COUNT + 3); offered message steady while the book is busy; `stamp_in` exactly on hand-overs; STATUS / COUNT read-back; stop while a message waits (nothing more comes out); restart in the middle |
+| `py_book_model` | `model/tests/test_book_model.py` | Book model rules one by one on hand-worked cases (sorting, same price, partial cancel, removal, missing price, full side, caps, other symbols, last trade, clear, line format), and sorted / unique / at most DEPTH levels over 9,000 random messages |
+| `order_book` | `tb/orderbook/tb_order_book.v` | Three books (DEPTH 4, 8, 16) on the same 3,000 operations from Python (narrow price band so every depth overflows, missing prices, 65535 caps, other symbols, two clears) with random idle cycles carrying junk: the whole state of every book after every operation, best_* = level 0, the read port, `updated` exactly after our symbol's messages, `msg_ready` always 1; plus a hand-written sequence without Python |
+| `feed_book` | `tb/orderbook/tb_feed_book.v` | Feed unit + order book (DEPTH 8): the 1024-message feed played for 4 symbols; the whole book equals the model after every hand-over, `updated` after exactly our symbol's hand-overs, the book never makes the feed wait (done at START + 1024 + 3) |
 | `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
@@ -252,6 +256,24 @@ Mutation check (Step 8), each one fails at least one test:
 | stop doesn't drop the message waiting for the book | feed_unit (F4) |
 | feed memory ignores `re` | feed_bram, feed_unit |
 | `stamp_in` on every offer instead of every hand-over | feed_unit |
+
+Mutation check (Step 9), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| asks sorted the wrong way | order_book, feed_book |
+| quantity wraps instead of stopping at 65535 | order_book |
+| level kept when its quantity reaches exactly 0 | order_book, feed_book |
+| full side keeps counting levels up | order_book, feed_book |
+| insert overwrites instead of moving the rest down | order_book, feed_book |
+| last slot not cleared after a removal | order_book, feed_book |
+| worst level falling out of a full side not counted | order_book, feed_book |
+| a cancel at a price that is there counted as missing | order_book, feed_book |
+| last trade price also set by cancels | order_book, feed_book |
+| messages of other symbols applied | order_book, feed_book |
+| `updated` on every message | order_book, feed_book |
+| clear keeps the counters | order_book, feed_book |
+| cancel always hits level 0 instead of the matching level | order_book, feed_book |
 
 ## Adding a test
 

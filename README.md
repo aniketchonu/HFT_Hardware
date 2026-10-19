@@ -72,6 +72,7 @@ python model/bench_ref.py                # remake the benchmark data + answers (
 
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
 python model/gen_feed_vectors.py         # remake the feed unit test data + answers (tb/vectors/feed_test/)
+python model/gen_book_vectors.py         # remake the order book test data + answers (tb/vectors/book/)
 python model/gen_core_vectors.py         # remake the core test programs + expected answers
 python model/gen_core_vectors.py --rebuild-c   # also recompile the C programs (needs RISC-V GCC)
                                                # and save them; do this after changing any C file
@@ -104,6 +105,6 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 6b: early board check: runs on the real board at 50 MHz, output identical to the model byte for byte (see `docs/BOARD.md`; timing fixes in `docs/TIMING_LOG.md`)
 - [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (board run together with Step 11)
 - [x] Step 8: feed memory (1024 messages) + message parser: bad messages dropped, 1 message per cycle, fixed latency (`rtl/feed/`)
-- [ ] Step 9: order book (DEPTH parameter)
+- [x] Step 9: order book for one stock: best DEPTH price levels per side (DEPTH 4/8/16 tested), every message in 1 cycle (`rtl/orderbook/`)
 - [ ] Step 10: order book on MMIO + top level
 - [ ] Step 11: on the board

@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 8 done (feed memory + parser, 25 tests pass), Step 9 next. Next board run: Step 11.
+Last updated: Step 9 done (order book, 28 tests pass), Step 10 next. Next board run: Step 11.
 
 ---
 
@@ -68,13 +68,13 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 6b | **early board check**: `top_board.v` + pins + build/program scripts + `board_check` program + `scripts/board_check.py` (board output vs model, byte for byte) | done: 50 MHz met (fix T1), board output = model byte for byte |
 | 7 | the 5 C benchmarks (add, sub, sort, fib, xor) + small C library (`memcpy`, `memset`, `memcmp`, `strlen`, tiny `printf`, link `-lgcc`) + `.data` reload at every start | done (21 tests); board run moved to Step 11 (no hardware changed) |
 | 8 | feed BRAM (1024 x 64) + message parser | done (25 tests): `rtl/feed/` feed_bram, msg_parser, feed_unit; not on MMIO yet |
-| 9 | order book `#(DEPTH)` (8 for Phase 0) | |
+| 9 | order book `#(DEPTH)` (8 for Phase 0) | done (28 tests): `rtl/orderbook/` order_book + book_side, DEPTH 4/8/16 tested; not on MMIO yet |
 | 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | |
 | 11 | on the board | |
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
 
-## 5. The base core today (after Step 8)
+## 5. The base core today (after Step 9)
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
@@ -118,6 +118,16 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
   once); stop drops messages in flight; `stamp_in` = hand-over. Outputs to the book: `msg_valid`,
   `msg_ready` (in), `msg_type/side/sym/oid/price/qty`. Reference: `model/feed_model.py`.
   Yosys trial: block RAM (3 x RAMB18 with this feed), 106 FFs, ~125 LUTs.
+- **Order book (Step 9, `rtl/orderbook/`, not connected to the core yet).** `order_book #(DEPTH, CW)`
+  follows one symbol (`sym_sel`), two `book_side`s (bids high->low, asks low->high), price levels
+  (price + total qty), no order ids. add: same price adds (cap 65535), new price inserted in order,
+  full side loses its worst level / ignores a worse price (`overflow_cnt`); cancel/trade: subtract,
+  remove at <= 0, missing price ignored (`missing_cnt`); trade sets `last_trade`. Every message 1 cycle
+  (all levels compared at once), `msg_ready` always 1; applied on the hand-over edge, `updated` high
+  the cycle after. Outputs: best bid/ask price + qty, `bid_n`/`ask_n`, counters, read port
+  (`rd_side`, `rd_idx` -> `rd_px`, `rd_qty`). `clear` empties book + counters.
+  Reference: `model/book_model.py`. Yosys trial (no RAM, all registers): DEPTH 8 about 2,000 LUTs and
+  570 FFs; DEPTH 16 about 3,900 LUTs and 1,080 FFs; DEPTH 4 about 1,100 LUTs.
 - The pretend UART in the ISS and `tb_core` reads STATUS = 4 (queue not full, TX idle), so
   `uart_flush()` finishes there too.
 - C programs must return 0 (all self-checks passed); `gen_core_vectors.py` refuses them otherwise.
@@ -155,6 +165,15 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   `board_check.py --prog benchmarks --runs 2`. Expected: 516 bytes, identical in both runs (cycle
   numbers in section 5). Also rebuild and re-run `board_check`: its program changed (new crt0), its
   printed numbers must not.
+- **Step 10, order book on MMIO (lane L registers, 0xF000_0100):** proposed: +0 STATUS bit0 =
+  "book changed since last read" (sticky `updated`, cleared by the read), +4 BID = best bid price,
+  +8 ASK = best ask price, +C DEPTH = {ask qty, bid qty}, +10 = last trade price, +20 CFG = sym_sel,
+  +30 = {missing, overflow} counters. Book `clear` on feed START. Check 50 MHz timing of book_side
+  (16-bit compares -> insert position -> level muxes), DEPTH 8.
+- **Feed realism (noticed in Step 9):** `feed_gen.py` never matches crossing orders, so a book can
+  end up crossed (best bid >= best ask; symbol 0 of the test feed ends 9431 / 9427). The book is
+  right (it does what the feed says); the strategy in Step 10/11 must not assume bid < ask, or the
+  generator should remove crossed levels with trades. Decide before writing the strategy.
 - **Step 10, feed unit:** decode 0xF000_0070 in `mmio_devices` (reads of STATUS/COUNT go through the
   1-cycle MMIO read stall, no side effects), wire `stamp_in` to the cycle counter, pass the feed file as
   `INIT_FILE` in the board build (without it synthesis removes the memory). Check RAMB count in Vivado.
@@ -176,6 +195,8 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | `.data` copied from a saved copy at every start | the reset button doesn't reload the BRAMs; costs 2 x the size of `.data` in D-BRAM and 8 cycles per word at start |
 | D-BRAM split 8 KB / 8 KB (DROM / DRAM) in the linker script | the standard load-address mechanism (`AT>`) then works the same in GNU ld and LLVM lld; limits: `.rodata` + `.data` copy <= 8 KB, `.data` + `.bss` <= 4 KB next to the 4 KB stack |
 | Benchmark answers come from Python, not from the C code | a program can't mark its own homework (`model/bench_ref.py`) |
+| Order book keeps price levels, not orders | the feed's cancels/trades name a price, not an order id; fewer registers, 1-cycle updates |
+| Full side: worst level falls out | keeps the best prices, which are what a strategy looks at; counted in `overflow_cnt` |
 | Split lanes by symbol, not price | one stock's book must stay in one place |
 | Classes fixed at start-up | moving a live order book between lanes is slow and error-prone |
 
