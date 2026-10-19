@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 13 done: the class table and lanes L / M / H are on the core's bus (still one core); `lanes_check` watches all three. 36 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
+Last updated: Step 14 done: shared RAM + 3-way arbiter, three real cores checked against a lockstep model to the cycle (not in `hft_soc` yet). 39 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
 
 ---
 
@@ -47,8 +47,8 @@ The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 0
 | Divider | **none** (shifts instead) | **radix-4, ~17 cycles** | standard radix-2, ~34 cycles |
 | Multiplier | MUL kept (1 cycle, DSP) | MUL kept | MUL kept |
 
-Shared: 3-way arbiter (fixed priority **H > L > M**, losing core freezes 1 cycle) in front of a small
-**shared RAM**, mailbox with KILL broadcast, cycle + per-lane latency counters, output merger → UART TX,
+Shared: 3-way arbiter (the core waiting longest first, then **H > L > M**; a losing core freezes 1 cycle
+and asks again, at most 2 cycles in a row) in front of a small **shared RAM** (1 KB at 0xF000_1000, Step 14), mailbox with KILL broadcast, cycle + per-lane latency counters, output merger → UART TX,
 LEDs per lane. Each core has its **own I-BRAM and its own D-BRAM** (decided at the start of Phase 1, see
 section 8), so a core's normal loads and stores never wait for another core.
 
@@ -84,7 +84,7 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 |---|---|---|
 | 12 | classifier (32 x 2-bit class table) + dispatcher + 3 queues (8 messages) + 3 order books, fed by the feed unit; no cores yet | done (35 tests): `rtl/feed/` classifier, dispatcher, market_lanes; cycle model `model/lanes_model.py` |
 | 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | done (36 tests): `market_regs.v` on `market_lanes`, per-lane TIN / TOUT, 3-lane cycle-exact model in the ISS, `lanes_check` |
-| 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | |
+| 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | done (39 tests): `rtl/mem/arbiter3.v`, `rtl/mem/shared_ram.v`, core: `mmio_req`, loads wait for their turn; `model/multi_iss.py`; `tb_tri_core` (3 real cores, exact cycles) |
 | 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | |
 | 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | |
 | 17 | Vivado build + board run (end of Phase 1) | |
@@ -100,6 +100,17 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 - Divider (`Div_Unit.v`): radix-2, fixed 34 cycles in EX for every DIV/DIVU/REM/REMU, all spec corner cases.
 - An MMIO load freezes the pipeline for exactly 1 cycle (once), to register the device data; the core
   raises `mmio_rd_strobe` in that cycle (devices with read side effects act on it).
+- **Step 14:** an MMIO load takes its data only in a cycle without `ext_freeze` (a load told to wait by the
+  arbiter takes it when it gets its turn); `mmio_rd_strobe` = that cycle only; new output `mmio_req` = the
+  MEM-stage MMIO access wants to happen now (a load not taken yet, or a store not held by a divide),
+  independent of `ext_freeze`. With `ext_freeze` = 0 nothing changes.
+- **Shared RAM (Step 14):** `rtl/mem/shared_ram.v`, 256 x 32 LUT RAM at 0xF000_1000 on every core's MMIO bus,
+  **word accesses only** (lw / sw), read without a clock, written on the granted store's edge. Arbiter
+  `rtl/mem/arbiter3.v`: one core per cycle, the one waiting longest first (2, 1, 0 cycles), then H > L > M;
+  losers get `ext_freeze` for that cycle; at most 2 waiting cycles in a row. Yosys: ~280 LUTs + 128 RAM64M.
+- **A store with a divide right behind it** waits in MEM until the divide is done (the divide freezes the
+  whole pipeline): it happens 33 cycles after the formula's edge. The ISS knows this since Step 14
+  (`store_delay()`, used for the cycle counter restart, the market registers and the shared RAM).
 - `hft_soc` = core + I-BRAM + D-BRAM + `mmio_devices`. UART STATUS bits: 0 TX queue full, 1 RX waiting,
   2 TX idle, 3 RX overrun. Cycle counter: 64-bit, LO read latches HI, write LO restarts at 0.
 - The ISS answers cycle-counter reads with the timing model (+2 offset; +4 after a restart), so counter
@@ -185,7 +196,11 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 - **Timing formula** (checked to the cycle by `tb_core.v` C8):
 
       cycles = instructions + 2 x (taken branches + JAL + JALR) + 1 x (MMIO loads)
-               + 33 x (DIV/DIVU/REM/REMU) + 3
+               + 33 x (DIV/DIVU/REM/REMU) + 3  [+ cycles waited for the shared RAM, Step 14]
+
+  With three cores: `model/multi_iss.py` runs them in lockstep. A shared-RAM access asks on edge
+  (model cycles before it, waits included) + 4 (+ 33 for a store with a divide behind it); the arbiter's
+  rules decide; every lost cycle adds 1. Checked to the cycle by `tb_tri_core.v`.
 - Bugs found and fixed so far: see `rtl/core/CHANGES.md` (6 so far).
 
 ## 6. Fixed formats (master copy: `rtl/include/`)
@@ -197,6 +212,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 
 | Address | What |
 |---|---|
+| 0xF000_1000 | shared RAM, 1 KB, word accesses only, through the 3-way arbiter (Step 14) |
 | 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 TX queue full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun), +8 RX |
 | 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out (lane L's; every lane also has its own) |
 | 0xF000_0050 | mailbox |
@@ -208,10 +224,9 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 
 ## 7. To do later (don't lose these)
 
-- **Phase 1, arbiter:** the 3-way arbiter will drive each core's `ext_freeze` for real. Then extend
-  the exact cycle check (C8) to work with freezes: expected = timing model + freeze cycles actually
-  applied. Until then, one mutation is not caught: if the divider handed over its result while
-  another freeze is active, it would silently divide again (right answer, ~34 cycles lost).
+- **Arbiter freezes (done in Step 14):** `tb_tri_core` checks exact cycles with real `ext_freeze` from the
+  arbiter. The old open mutation (the divider handing over its result while another freeze is on) is now
+  caught by tri_core. Random freezes in `core_freeze` still only check results, not cycles.
 - **Step 11 results (Phase 0 done):** Vivado 2025.2, `build_board.tcl -tclargs book_demo`:
   **WNS +0.364 ns, WHS +0.144 ns, 50 MHz met**, 10 RAMB36 + 0 RAMB18, 12 DSP48, 4,939 LUTs,
   2,871 FFs, 0 latches. Worst path: D-BRAM read (`u_dmem/mem_reg_2`) -> ... ->
@@ -260,6 +275,8 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Each core gets its own I-BRAM and D-BRAM; only a small shared RAM goes through the arbiter | with one shared D-BRAM every load and store would depend on the other cores (harder to model exactly, and the arbiter would sit in the core's slowest path). Each core can run its own program (Phase 3 needs it) |
 | Output merger sends whole lines, tagged by lane | three cores print at once; lines never mix and the output can still be checked byte for byte |
 | The lane queues reuse `rtl/periph/sync_fifo.v` | already tested; it was written for this |
+| Shared RAM on the MMIO bus (0xF000_1000), 1 KB of LUT RAM, word accesses only | MMIO loads already take a cycle to register the data, so the arbiter sits outside the core's block-RAM load path (the slowest path); LUT RAM reads without a clock, so the data is there in the same cycle |
+| Arbiter: longest waiting first, then H > L > M | fixed priority alone (or "waited last cycle first") let H and L take turns for ever while M starved (found by tb_arbiter3); with this rule nobody waits more than 2 cycles in a row |
 
 ## 9. Working rules
 
