@@ -9,7 +9,11 @@ Output in build/<name>/:
     <name>.elf   the compiled program
     <name>.dis   disassembly (read this when debugging the core)
     imem.hex     I-BRAM contents, one 32-bit word per line ($readmemh)
-    dmem.hex     D-BRAM contents (.rodata + .data), one 32-bit word per line
+    dmem.hex     D-BRAM contents (.rodata + the saved copy of .data), one 32-bit word per line
+
+Every program is linked with sw/lib/crt0.S (start-up code) and the C files in
+sw/lib/ (string.c, printf.c: our small C library, see sw/lib/libc.h). Functions a
+program doesn't use are dropped by the linker (-ffunction-sections, --gc-sections).
 
 Compiler: the first one found of
     riscv-none-elf-gcc (xPack, easiest on Windows), riscv64-unknown-elf-gcc,
@@ -18,7 +22,9 @@ Set RISCV_PREFIX (e.g. "riscv-none-elf-") to force a particular GCC.
 
 The ELF is turned into hex by our own small reader below, so objcopy is not
 needed. It also checks that code is only in I-BRAM, data only in D-BRAM, and
-that no compressed (16-bit) instructions slipped in.
+that no compressed (16-bit) instructions slipped in. Each loaded part goes to its
+load address: for .data that is the saved copy, which crt0.S copies over .data at
+every start (see sw/lib/linker.ld).
 """
 import argparse
 import os
@@ -35,7 +41,10 @@ import hw_defs as H  # noqa: E402
 LIB = ROOT / "sw/lib"
 MARCH = "rv32im_zicsr"
 COMMON_FLAGS = [f"-march={MARCH}", "-mabi=ilp32", "-std=gnu99", "-O2", "-g", "-ffreestanding", "-fno-builtin",
-                "-nostdlib", "-Wall", "-Wextra", f"-I{LIB}", f"-T{LIB / 'linker.ld'}"]
+                "-nostdlib", "-Wall", "-Wextra", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                f"-I{LIB}", f"-T{LIB / 'linker.ld'}"]
+# GCC only: stop GCC from turning the loops inside memset/memcpy into calls to memset/memcpy
+GCC_FLAGS = ["-fno-tree-loop-distribute-patterns"]
 
 
 def find_toolchain():
@@ -59,8 +68,11 @@ def compile_program(name, tc, out_dir):
         sys.exit(f"no .c or .S files in {src_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     elf = out_dir / f"{name}.elf"
-    cmd = [tc["cc"]] + COMMON_FLAGS + [str(LIB / "crt0.S")] + [str(s) for s in sources] + ["-o", str(elf)]
+    lib_sources = sorted(LIB.glob("*.c"))          # our small C library (string.c, printf.c)
+    cmd = ([tc["cc"]] + COMMON_FLAGS + [str(LIB / "crt0.S")] + [str(s) for s in lib_sources]
+           + [str(s) for s in sources] + ["-o", str(elf)])
     if tc["kind"] == "gcc":
+        cmd[1:1] = GCC_FLAGS
         cmd += ["-nostartfiles", "-lgcc"]
     else:
         cmd[1:1] = ["--target=riscv32-unknown-elf", "-fuse-ld=lld"]
@@ -78,7 +90,8 @@ def compile_program(name, tc, out_dir):
 
 
 def read_elf_segments(elf_path):
-    """Return (entry, [(vaddr, bytes, memsz, flags)]) for every PT_LOAD segment."""
+    """Return (entry, [(vaddr, paddr, bytes, memsz, flags)]) for every PT_LOAD segment.
+    vaddr is where the program uses it, paddr where its bytes are stored (load address)."""
     data = Path(elf_path).read_bytes()
     if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
         raise ValueError("not a 32-bit little-endian ELF")
@@ -88,10 +101,10 @@ def read_elf_segments(elf_path):
         raise ValueError("ELF is not RISC-V")
     segs = []
     for i in range(e_phnum):
-        p_type, p_offset, p_vaddr, _, p_filesz, p_memsz, p_flags, _ = struct.unpack_from(
+        p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, _ = struct.unpack_from(
             "<IIIIIIII", data, e_phoff + i * e_phentsize)
         if p_type == 1 and p_memsz:
-            segs.append((p_vaddr, data[p_offset:p_offset + p_filesz], p_memsz, p_flags))
+            segs.append((p_vaddr, p_paddr, data[p_offset:p_offset + p_filesz], p_memsz, p_flags))
     return e_entry, segs
 
 
@@ -101,8 +114,15 @@ def elf_to_images(elf_path):
         raise ValueError(f"entry point is 0x{entry:08X}, must be 0x{H.MEM_IMEM_BASE:08X}")
     imem = bytearray()
     dmem = bytearray()
-    for vaddr, blob, memsz, flags in segs:
+
+    def inside(base, size, start, length):
+        return base <= start and start + length <= base + size
+
+    for vaddr, paddr, blob, memsz, flags in segs:
         end = vaddr + memsz
+        if paddr != vaddr and not (inside(H.MEM_DMEM_BASE, H.MEM_DMEM_BYTES, vaddr, memsz)
+                                   and inside(H.MEM_DMEM_BASE, H.MEM_DMEM_BYTES, paddr, len(blob))):
+            raise ValueError(f"segment 0x{vaddr:08X} with load address 0x{paddr:08X}: both must be in D-BRAM")
         if H.MEM_IMEM_BASE <= vaddr and end <= H.MEM_IMEM_BASE + H.MEM_IMEM_BYTES:
             if not flags & 1:
                 raise ValueError(f"non-executable segment at 0x{vaddr:08X} landed in I-BRAM")
@@ -113,10 +133,13 @@ def elf_to_images(elf_path):
             img, base = dmem, H.MEM_DMEM_BASE
         else:
             raise ValueError(f"segment 0x{vaddr:08X}..0x{end:08X} is outside I-BRAM and D-BRAM")
-        off = vaddr - base
+        if not blob:                             # only .bss: nothing to store
+            continue
+        off = paddr - base                       # bytes go to the load address (saved copy for .data)
         if len(img) < off + len(blob):
             img.extend(b"\0" * (off + len(blob) - len(img)))
         img[off:off + len(blob)] = blob          # .bss (memsz > filesz) stays out: crt0 clears it
+                                                 # .data's run address stays 0: crt0 copies it in
     for img in (imem, dmem):
         img.extend(b"\0" * (-len(img) % 4))
     words_i = list(struct.unpack(f"<{len(imem) // 4}I", imem))

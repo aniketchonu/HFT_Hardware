@@ -12,9 +12,8 @@
  *      0x04 byte (Ctrl-D) arrives. Then it prints "bye" and stops.
  * Exit code = number of failed checks (shown on the LEDs by top_board).
  *
- * Only .rodata and .bss are written to. Initialised .data is NOT reloaded when
- * the reset button is pressed (the BRAM keeps whatever the last run left), so a
- * program that changes .data would behave differently on the second run.
+ * Only .rodata and .bss are written to. (Since Step 7 crt0.S also puts .data
+ * back at every start, so pressing reset gives the same output either way.)
  *
  * The timed functions read their input from a volatile variable, so the
  * compiler can't move the work outside the two counter reads.
