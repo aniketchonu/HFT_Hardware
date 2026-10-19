@@ -49,6 +49,7 @@ CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "
     + ["rtl/mem/imem_bram.v", "rtl/mem/dmem_bram.v"]
 CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
+BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 
 TESTS = [
     {"name": "headers",
@@ -102,6 +103,19 @@ TESTS = [
      "pre": [FEED_VECTORS],
      "tb": "tb/feed/tb_feed_unit.v",
      "src": ["rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v"]},
+    {"name": "py_book_model",
+     "about": "order book model: sorting, same-price add, removal at 0, full-side overflow, missing prices, caps, clear",
+     "cmd": [PY, "model/tests/test_book_model.py"]},
+    {"name": "order_book",
+     "about": "order book DEPTH 4/8/16 vs Python after each of 3000 ops (overflow, missing, caps, clear), hand-written checks",
+     "pre": [FEED_VECTORS, BOOK_VECTORS],
+     "tb": "tb/orderbook/tb_order_book.v", "src": ["rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
+    {"name": "feed_book",
+     "about": "feed unit + order book: book vs Python after every hand-over for 4 symbols, updated pulses, feed timing unchanged",
+     "pre": [FEED_VECTORS, BOOK_VECTORS],
+     "tb": "tb/orderbook/tb_feed_book.v",
+     "src": ["rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
+             "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "div_unit",
      "about": "divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random",
      "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v"], "inc": ["rtl/core"]},
