@@ -23,7 +23,7 @@ tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h)
-sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -117,7 +117,7 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 Phase 1 (three lanes, each with its own queue, order book and core):
 
 - [x] Step 12: the feed splits into three lanes: a class table sends each stock to lane L, M or H (or ignores it), each lane has a queue of 8 messages and its own order book; a full queue makes the feed wait, nothing is lost (`rtl/feed/market_lanes.v`)
-- [ ] Step 13: lanes M and H and the class table on the core's bus
+- [x] Step 13: the class table and all three lanes on the core's bus (each lane: its book's registers, its own time stamps); `lanes_check`: one core watching three lanes, all three books checked against Python
 - [ ] Step 14: memory for three cores, 3-way arbiter
 - [ ] Step 15: three cores, mailbox, output merger
 - [ ] Step 16: three-lane trading demo
