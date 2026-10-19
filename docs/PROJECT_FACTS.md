@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 9 done (order book, 28 tests pass), Step 10 next. Next board run: Step 11.
+Last updated: Step 10 done in simulation (feed + book on MMIO, book_demo, 31 tests pass); Vivado build of `book_demo` to run, then Step 11 (board).
 
 ---
 
@@ -69,12 +69,12 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 7 | the 5 C benchmarks (add, sub, sort, fib, xor) + small C library (`memcpy`, `memset`, `memcmp`, `strlen`, tiny `printf`, link `-lgcc`) + `.data` reload at every start | done (21 tests); board run moved to Step 11 (no hardware changed) |
 | 8 | feed BRAM (1024 x 64) + message parser | done (25 tests): `rtl/feed/` feed_bram, msg_parser, feed_unit; not on MMIO yet |
 | 9 | order book `#(DEPTH)` (8 for Phase 0) | done (28 tests): `rtl/orderbook/` order_book + book_side, DEPTH 4/8/16 tested; not on MMIO yet |
-| 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | |
+| 10 | order book on MMIO + top level; synthesis, timing, BRAM inference check | done in simulation (31 tests): `market_regs.v`, cycle-exact market model in the ISS, `book_demo`; Vivado build (timing, BRAM) to run |
 | 11 | on the board | |
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
 
-## 5. The base core today (after Step 9)
+## 5. The base core today (after Step 10)
 
 - 5-stage RV32IM (IF, ID, EX, MEM, WB), top module `RISCV_CPU` in `rtl/core/RISCV_CPU.v`.
 - No caches, no branch prediction, no FPU, no load-use stall. Branches/jumps resolved in EX.
@@ -128,6 +128,22 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
   (`rd_side`, `rd_idx` -> `rd_px`, `rd_qty`). `clear` empties book + counters.
   Reference: `model/book_model.py`. Yosys trial (no RAM, all registers): DEPTH 8 about 2,000 LUTs and
   570 FFs; DEPTH 16 about 3,900 LUTs and 1,080 FFs; DEPTH 4 about 1,100 LUTs.
+- **On the bus (Step 10).** `rtl/mmio/market_regs.v` = feed_unit + order_book (DEPTH 8) + the FEED and
+  lane L registers (section 6), inside `hft_soc` next to `mmio_devices` (read data ORed; each answers 0
+  outside its addresses). START or a CFG write empties the book. Lane STATUS bit0 = "book changed since
+  the last STATUS read" (set by `updated`; a change on the read's edge wins). `stamp_in` = book changed
+  (-> TIN), `stamp_out` = SIGNAL 1/2 written (-> TOUT). Use word stores (a byte store repeats the byte).
+- **ISS models the market hardware to the cycle (`model/market_model.py`).** Store edge = model cycles
+  + 4, load sample edge = model cycles + 3 (same frame as the cycle counter); message i on edge
+  START + 3 + i. Checked by `soc` (market_probe reads at every residue, book_demo prints latencies):
+  shifting any of these by one cycle fails the test.
+- **book_demo** (`sw/programs/book_demo`, demo feed `tb/vectors/feed/feed.hex`, stock 3): 34 book changes
+  seen, 13 decisions (6 buy, 7 sell), book change -> decision 16..33 cycles (320..660 ns), final book =
+  Python (7 bid / 7 ask levels). 726 bytes of output, 28,901 cycles in the model.
+- `hal.h`: `feed_start/stop/status`, `book_follow/status/bid/ask/depth/last/counters/level/signal`,
+  `cycles_tin/tout`.
+- Yosys trial synthesis of the whole `hft_soc` (book_demo images): about 5,500 LUTs (9%), 2,900 FFs,
+  8 RAMB36 + 3 RAMB18, 12 DSP48, no latches. Vivado to confirm (timing!).
 - The pretend UART in the ISS and `tb_core` reads STATUS = 4 (queue not full, TX idle), so
   `uart_flush()` finishes there too.
 - C programs must return 0 (all self-checks passed); `gen_core_vectors.py` refuses them otherwise.
@@ -152,7 +168,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | 0xF000_0060 | classifier table |
 | 0xF000_0070 | feed control: +0 START (W bit0 1 start / 0 stop), +4 COUNT (RW, max 1024), +8 STATUS (R: bit0 running, bit1 done, [15:8] reserved-type drops, [31:16] bad-checksum drops) |
 | 0xF000_00F0 | system: +0 EXIT (W), +4 ID = 0x48465433 |
-| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 status, +4 bid, +8 ask, +C depth, +10 indicator, +20 config, +30 risk, +3C signal |
+| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND, +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). Lane L exists (Step 10). |
 | 0xF000_0F00 | performance counters |
 
 ## 7. To do later (don't lose these)
@@ -165,18 +181,16 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   `board_check.py --prog benchmarks --runs 2`. Expected: 516 bytes, identical in both runs (cycle
   numbers in section 5). Also rebuild and re-run `board_check`: its program changed (new crt0), its
   printed numbers must not.
-- **Step 10, order book on MMIO (lane L registers, 0xF000_0100):** proposed: +0 STATUS bit0 =
-  "book changed since last read" (sticky `updated`, cleared by the read), +4 BID = best bid price,
-  +8 ASK = best ask price, +C DEPTH = {ask qty, bid qty}, +10 = last trade price, +20 CFG = sym_sel,
-  +30 = {missing, overflow} counters. Book `clear` on feed START. Check 50 MHz timing of book_side
-  (16-bit compares -> insert position -> level muxes), DEPTH 8.
-- **Feed realism (noticed in Step 9):** `feed_gen.py` never matches crossing orders, so a book can
-  end up crossed (best bid >= best ask; symbol 0 of the test feed ends 9431 / 9427). The book is
-  right (it does what the feed says); the strategy in Step 10/11 must not assume bid < ask, or the
-  generator should remove crossed levels with trades. Decide before writing the strategy.
-- **Step 10, feed unit:** decode 0xF000_0070 in `mmio_devices` (reads of STATUS/COUNT go through the
-  1-cycle MMIO read stall, no side effects), wire `stamp_in` to the cycle counter, pass the feed file as
-  `INIT_FILE` in the board build (without it synthesis removes the memory). Check RAMB count in Vivado.
+- **Step 10 Vivado build (to do):** `build_board.tcl -tclargs book_demo`: WNS must stay >= 0 at 50 MHz
+  with the book in (new paths: book_side price compares -> insert position -> level muxes, and book
+  -> MMIO read mux -> core). BRAM summary must say OK (8 RAMB36 + the feed). If timing fails: entry
+  T2 in `docs/TIMING_LOG.md`.
+- **Step 11 board run:** `book_demo` (`board_check.py --prog book_demo --runs 2`, 726 bytes),
+  `benchmarks` (`--runs 2`, 516 bytes), and `board_check` once more (its program changed in Step 7,
+  its numbers must not).
+- **Crossed books (fixed in Step 10):** `feed_gen.py` now trades away a crossing level instead of adding
+  a crossing order, and puts broken checksums only on adds, so neither the full book nor the hardware
+  book (a subset of it) ever crosses. Strategies may assume best bid < best ask when both sides exist.
 - **Step 6b results:** first build WNS -1.949 ns; after fix T1: **WNS +0.269 ns, TNS 0, 50 MHz met**,
   8 RAMB36, 12 DSP48, 2,891 LUTs, 2,138 FFs, 0 latches. Worst path now load -> multiplier ->
   EX/MEM register (thin margin, watch it). Board run: `board_check.py` PASSED (all 265 bytes,
@@ -197,6 +211,8 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Benchmark answers come from Python, not from the C code | a program can't mark its own homework (`model/bench_ref.py`) |
 | Order book keeps price levels, not orders | the feed's cancels/trades name a price, not an order id; fewer registers, 1-cycle updates |
 | Full side: worst level falls out | keeps the best prices, which are what a strategy looks at; counted in `overflow_cnt` |
+| The ISS models the market hardware to the cycle | so the core's view of a running feed (and every latency number it prints) is predicted exactly, and the board can be checked byte for byte |
+| Broken checksums only on adds in generated feeds | a dropped cancel/trade would leave a stale level that can cross the book |
 | Split lanes by symbol, not price | one stock's book must stay in one place |
 | Classes fixed at start-up | moving a live order book between lanes is slow and error-prone |
 

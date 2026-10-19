@@ -71,6 +71,16 @@ three lanes later). When a full side gets a better price, its worst level falls 
 Every message is applied in exactly one clock cycle, wherever its price lands, so the
 book never slows the feed down and the time from message to updated book is fixed.
 
+### The core and the book
+
+The core sees the feed and the book as registers (memory-mapped I/O): it starts the
+feed, picks the stock, reads the best bid and ask (or any level), and writes its
+decision (buy or sell) to a SIGNAL register. A status bit tells it the book has
+changed since it last looked. The hardware stamps two times with the cycle counter:
+when the book last changed, and when a decision was written. The difference is the
+time from market data to decision, measured on the chip itself. In the Phase 0 demo
+(`sw/programs/book_demo`) it is 16 to 33 cycles, 0.3 to 0.7 microseconds at 50 MHz.
+
 ### The three lanes
 
 Stocks are split by symbol, never by price, because one stock's order book has to

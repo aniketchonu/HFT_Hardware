@@ -33,6 +33,7 @@ The golden model says what the answer should be. Hardware is compared against it
 - `bench_ref.py`: the inputs and right answers for the 5 C benchmarks (Step 7), worked out in plain Python
 - `feed_model.py`: what the feed unit must hand to the order book, in order, and its drop counters (Step 8)
 - `book_model.py`: the order book after every message: levels, counts, counters, last trade (Step 9)
+- `market_model.py`: the feed unit + book as the core sees them through MMIO, to the clock cycle; the ISS uses it (Step 10)
 - coming: lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -77,14 +78,17 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_book_model` | `model/tests/test_book_model.py` | Book model rules one by one on hand-worked cases (sorting, same price, partial cancel, removal, missing price, full side, caps, other symbols, last trade, clear, line format), and sorted / unique / at most DEPTH levels over 9,000 random messages |
 | `order_book` | `tb/orderbook/tb_order_book.v` | Three books (DEPTH 4, 8, 16) on the same 3,000 operations from Python (narrow price band so every depth overflows, missing prices, 65535 caps, other symbols, two clears) with random idle cycles carrying junk: the whole state of every book after every operation, best_* = level 0, the read port, `updated` exactly after our symbol's messages, `msg_ready` always 1; plus a hand-written sequence without Python |
 | `feed_book` | `tb/orderbook/tb_feed_book.v` | Feed unit + order book (DEPTH 8): the 1024-message feed played for 4 symbols; the whole book equals the model after every hand-over, `updated` after exactly our symbol's hand-overs, the book never makes the feed wait (done at START + 1024 + 3) |
+| `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing: when a message shows in the book, when done and the drop counts show, STATUS bit0 set/clear (including a change on the read's edge), TIN with a counter restart, stop, restart, CFG, LEVEL, SIGNAL, COUNT 0 |
+| `py_book_demo_ref` | `model/book_demo_ref.py --check` | book_demo's expected book (`book_exp.h`) is up to date with the demo feed and the Python models |
+| `market_regs` | `tb/mmio/tb_market_regs.v` | Feed + book through the MMIO bus: address decode (only the feed and lane L addresses are ours), CFG / LEVEL / SIGNAL (1/2 kept and stamped once, others ignored), a whole run for stock 3 with every register and every level equal to Python, `stamp_in` once per book change, STATUS bit0 rules (only a strobed read clears it, a change on the read's edge wins), START and CFG empty the book |
 | `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
 | `core_bench` | `tb/core/tb_core.v` + `SUITE=bench` | the 5 C benchmarks (add, sub, sort, fib, xor) and the C library on the core: registers, all of D-BRAM, every UART byte (including the printed cycle counts) and the exact total cycle count (C8) |
 | `py_bench_ref` | `model/tests/test_bench_ref.py` | the Python reference on hand-worked cases; `bench_data.c/.h` up to date; the benchmark program's output (saved program, and a fresh build from the C source if a compiler is there) has exactly Python's answers, all PASS, and a `printf` line identical to Python's `%` formatting |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes |
-| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data` |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS, feed unit, order book), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) and `book_demo` (the trading demo: decisions and latencies printed must match the model) |
+| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once) |
 | `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2 |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
@@ -274,6 +278,24 @@ Mutation check (Step 9), each one fails at least one test:
 | `updated` on every message | order_book, feed_book |
 | clear keeps the counters | order_book, feed_book |
 | cancel always hits level 0 instead of the matching level | order_book, feed_book |
+
+Mutation check (Step 10), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| lane STATUS bit0 cleared by any load cycle, not only the strobed one | market_regs, soc |
+| a STATUS read wins over a book change on the same edge | market_regs, soc |
+| CFG write doesn't empty the book | market_regs, soc |
+| feed START doesn't empty the book | market_regs |
+| SIGNAL takes any value | market_regs, soc |
+| TIN stamped on every hand-over instead of every book change | market_regs, soc |
+| LEVEL ignores the side bit | market_regs, soc |
+| DEPTH register halves swapped | market_regs, soc |
+| feed address decode too wide | market_regs |
+| market read data not on the core's bus | soc |
+| model: done visible one cycle early / messages one cycle late / TIN one cycle off | soc (market_probe) |
+| model: load or store edge off by one cycle | soc (market_probe) |
+| feed_gen puts broken checksums on cancels/trades too | py_feed_gen |
 
 ## Adding a test
 

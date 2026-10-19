@@ -17,13 +17,13 @@ rtl/feed/      feed memory, message parser, feed unit (later: classifier, dispat
 rtl/orderbook/ order book
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
-rtl/mmio/      MMIO devices: UART registers, cycle counter, SYS (later: mailbox)
+rtl/mmio/      MMIO devices: UART registers, cycle counter, SYS; market_regs.v (feed + book registers)
 rtl/top/       hft_soc.v (core + memories + devices); top_board.v (the Nexys A7 wrapper)
 tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h)
-sw/programs/   C programs, one folder each: smoke, board_check, benchmarks
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -73,6 +73,8 @@ python model/bench_ref.py                # remake the benchmark data + answers (
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
 python model/gen_feed_vectors.py         # remake the feed unit test data + answers (tb/vectors/feed_test/)
 python model/gen_book_vectors.py         # remake the order book test data + answers (tb/vectors/book/)
+python model/feed_gen.py --bad-every 50  # remake the demo feed (tb/vectors/feed/), then:
+python model/book_demo_ref.py            # remake book_demo's expected book
 python model/gen_core_vectors.py         # remake the core test programs + expected answers
 python model/gen_core_vectors.py --rebuild-c   # also recompile the C programs (needs RISC-V GCC)
                                                # and save them; do this after changing any C file
@@ -81,7 +83,8 @@ python scripts/gen_headers.py            # after editing anything in rtl/include
 vivado -mode batch -source scripts/build_board.tcl     # bitstream for the board (docs/BOARD.md)
 vivado -mode batch -source scripts/program_board.tcl   # load it over USB
 python scripts/board_check.py --port COM5               # compare the board's output with the model
-# the same three with "-tclargs benchmarks" / "--prog benchmarks --runs 2" for the C benchmarks
+# the same three with "-tclargs benchmarks" / "--prog benchmarks --runs 2" for the C benchmarks,
+# and "-tclargs book_demo" / "--prog book_demo --runs 2" for the trading demo
 ```
 
 ## Contributing
@@ -106,5 +109,5 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (board run together with Step 11)
 - [x] Step 8: feed memory (1024 messages) + message parser: bad messages dropped, 1 message per cycle, fixed latency (`rtl/feed/`)
 - [x] Step 9: order book for one stock: best DEPTH price levels per side (DEPTH 4/8/16 tested), every message in 1 cycle (`rtl/orderbook/`)
-- [ ] Step 10: order book on MMIO + top level
+- [x] Step 10: feed unit + order book on the core's MMIO bus, `book_demo` (the core trading one stock, book change -> decision in 16-33 cycles), cycle-exact model of it all (simulation done; Vivado build next)
 - [ ] Step 11: on the board

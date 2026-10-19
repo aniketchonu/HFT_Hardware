@@ -129,6 +129,37 @@ starting values of `.data` back every time, so the second run sorts the same uns
 array and prints exactly the same numbers. Without that, the second run would find the
 array already sorted and print a much smaller cycle count for `sort`.
 
+## The trading demo (Step 10)
+
+`sw/programs/book_demo` is the whole Phase 0 path: the feed memory plays 1024 market
+messages into the order book (one per cycle), and the core follows one stock, reacts
+to every book change it sees with a buy or sell decision, measures how many cycles
+each decision took, and at the end reads the whole book back and checks it against
+the Python model.
+
+```
+vivado -mode batch -source scripts/build_board.tcl -tclargs book_demo
+vivado -mode batch -source scripts/program_board.tcl -tclargs book_demo
+python scripts/board_check.py --port COM5 --prog book_demo --runs 2
+```
+
+The build also bakes the demo feed (`tb/vectors/core/book_demo/feed.hex`) into the feed
+memory; the summary's BRAM line must say OK (8 x RAMB36 for the core's memories plus
+the feed memory). It should print (726 bytes, the same in both runs):
+
+```
+HFT book demo: stock 3, 1024 messages from the feed memory
+feed done: 20 bad checksums dropped, 0 reserved dropped
+while it ran: saw 34 book changes, made 13 decisions (6 buy, 7 sell)
+book change -> decision: min 16, max 33, total 293 cycles
+book of stock 3: 7 bid levels, 7 ask levels
+  ...
+book demo: PASS (book = Python model)
+```
+
+The decision counts and latencies only come out the same as the model if the board's
+timing is exactly what the design says, cycle for cycle.
+
 ## Running another program
 
 Any program folder in `tb/vectors/core/` works, for example the C smoke test:
