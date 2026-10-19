@@ -39,6 +39,10 @@ module RISCV_CPU (
     input  wire [31:0] mmio_rd_data, // read data from MMIO (combinational, sampled by the core)
     output wire        mmio_rd_strobe, // the one cycle an MMIO load's data is taken (Step 6):
                                        // devices with read side effects (UART RX) act on it
+    output wire        mmio_req,    // (Step 14) the MEM-stage MMIO access wants to happen in this
+                                    // cycle: a load not yet taken, or a store that isn't held by a
+                                    // divide. Independent of ext_freeze, so an arbiter can answer
+                                    // with ext_freeze in the same cycle ("not this cycle").
     // -- Freeze request from outside (later: multi-cycle divider). While 1, every
     //    pipeline register, the PC and the BRAM read addresses hold still.
     input  wire        ext_freeze,
@@ -453,14 +457,17 @@ module RISCV_CPU (
             mmio_got       <= 1'b0;
         end else if (!cache_stall) begin
             mmio_got       <= 1'b0;                 // pipeline moves: next instruction in MEM
-        end else if (mmio_ren && !mmio_got) begin
-            mmio_rd_data_r <= mmio_rd_data;         // the one stall cycle: capture
+        end else if (mmio_ren && !mmio_got && !ext_freeze) begin
+            mmio_rd_data_r <= mmio_rd_data;         // the one stall cycle: capture (Step 14: not
+                                                    // while ext_freeze says "wait", e.g. the shared
+                                                    // RAM's arbiter gave this cycle to another core)
             mmio_got       <= 1'b1;
         end
     end
 
     assign mmio_stall     = mmio_ren && !mmio_got;
-    assign mmio_rd_strobe = mmio_stall;
+    assign mmio_rd_strobe = mmio_stall && !ext_freeze;
+    assign mmio_req       = mmio_en && (MEM_Mem_r ? !mmio_got : !div_stall);
 
     wire [31:0] ldu_mem_in = (mmio_en && mmio_got) ? mmio_rd_data_r : dmem_rdata;
 
