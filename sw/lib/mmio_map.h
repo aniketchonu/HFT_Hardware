@@ -18,6 +18,8 @@
 #define ADDR_CLASSIFIER      0xF0000060u
 #define ADDR_FEED_CTRL       0xF0000070u
 #define ADDR_SYS             0xF00000F0u
+#define ADDR_SHARED          0xF0001000u
+#define MEM_SHARED_BYTES     0x400u
 #define ADDR_LANE_L          0xF0000100u
 #define ADDR_LANE_M          0xF0000200u
 #define ADDR_LANE_H          0xF0000300u
