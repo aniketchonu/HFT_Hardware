@@ -1,5 +1,7 @@
 soc_echo 1494
+market_probe 3100
 cycle_read 350
 smoke 35124
 board_check 65184
 benchmarks 78034
+book_demo 58002

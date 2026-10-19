@@ -75,6 +75,40 @@ HAL_INLINE uint32_t cycles_hi(void) { return mmio_read(ADDR_CYCLE + CYCLE_HI_OFF
 /* restart the counter from 0 */
 HAL_INLINE void cycles_reset(void) { mmio_write(ADDR_CYCLE + CYCLE_LO_OFF, 0u); }
 
+/* time stamps: counter value when the book last changed for our stock (TIN), and
+ * when a decision was last written to the lane's SIGNAL register (TOUT) */
+HAL_INLINE uint32_t cycles_tin(void)  { return mmio_read(ADDR_CYCLE + CYCLE_TIN_OFF); }
+HAL_INLINE uint32_t cycles_tout(void) { return mmio_read(ADDR_CYCLE + CYCLE_TOUT_OFF); }
+
+/* ---- feed unit (Step 8/10): plays the feed memory into the order book ----
+ * Always use these (word stores): a byte store would repeat the byte in all 4 lanes. */
+#define FEED_ST_RUNNING  1u
+#define FEED_ST_DONE     2u
+HAL_INLINE void feed_start(uint32_t count) {
+    mmio_write(ADDR_FEED_CTRL + FEED_COUNT_OFF, count);
+    mmio_write(ADDR_FEED_CTRL + FEED_START_OFF, 1u);   /* also empties the book */
+}
+HAL_INLINE void feed_stop(void) { mmio_write(ADDR_FEED_CTRL + FEED_START_OFF, 0u); }
+HAL_INLINE uint32_t feed_status(void) { return mmio_read(ADDR_FEED_CTRL + FEED_STATUS_OFF); }
+
+/* ---- order book of lane L (Step 9/10) ---- */
+#define LANE_ST_CHANGED  1u                          /* reading STATUS clears it */
+#define LANE_SIGNAL_BUY  1u
+#define LANE_SIGNAL_SELL 2u
+HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
+HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
+HAL_INLINE uint32_t book_bid(void)      { return mmio_read(ADDR_LANE_L + LANE_BID_OFF); }
+HAL_INLINE uint32_t book_ask(void)      { return mmio_read(ADDR_LANE_L + LANE_ASK_OFF); }
+HAL_INLINE uint32_t book_depth(void)    { return mmio_read(ADDR_LANE_L + LANE_DEPTH_OFF); }
+HAL_INLINE uint32_t book_last(void)     { return mmio_read(ADDR_LANE_L + LANE_LAST_OFF); }
+HAL_INLINE uint32_t book_counters(void) { return mmio_read(ADDR_LANE_L + LANE_CNT_OFF); }
+/* one level: side 0 bid / 1 ask; returns [15:0] price, [31:16] qty (0 if the level is empty) */
+HAL_INLINE uint32_t book_level(uint32_t side, uint32_t level) {
+    mmio_write(ADDR_LANE_L + LANE_LEVEL_OFF, (side << 8) | level);
+    return mmio_read(ADDR_LANE_L + LANE_LEVEL_OFF);
+}
+HAL_INLINE void     book_signal(uint32_t decision) { mmio_write(ADDR_LANE_L + LANE_SIGNAL_OFF, decision); }
+
 /* ---- system ---- */
 HAL_INLINE void sys_exit(uint32_t code) {
     mmio_write(ADDR_SYS + SYS_EXIT_OFF, code);

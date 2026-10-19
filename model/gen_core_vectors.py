@@ -29,7 +29,8 @@ Suites:
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
-              benchmarks
+              benchmarks, market_probe and book_demo (feed unit + order book, Step 10;
+              they get the demo feed tb/vectors/feed/feed.hex)
 
 The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
@@ -91,11 +92,16 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False):
+def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False, feed=None):
     """run prog on the ISS and write the vector folder. Returns the cycle limit.
     rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them.
-    must_pass: the program checks itself (C programs); exit code must be 0."""
+    must_pass: the program checks itself (C programs); exit code must be 0.
+    feed: market feed words: the ISS models the feed unit + order book (Step 10), and
+    the folder gets feed.hex (loaded into the feed memory by tb_soc / the board build)
+    and check_dmem (tb_soc also compares all of D-BRAM with the model)."""
     iss = ISS(prog, dmem)
+    if feed is not None:
+        iss.attach_market(feed)
     if rx_bytes is not None:
         pending = list(rx_bytes)
         tx_before_rx = []                              # bytes printed before the first RX read
@@ -127,6 +133,13 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False)
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
     write_cycles(d, r)
+    for f in ("feed.hex", "check_dmem"):
+        if (d / f).exists():
+            (d / f).unlink()
+    if feed is not None:
+        with open(d / "feed.hex", "w", newline="\n") as f:
+            f.writelines(f"{w:016X}\n" for w in feed)
+        (d / "check_dmem").write_text("tb_soc compares all of D-BRAM with exp_dmem.hex for this program\n")
     if rx_bytes is not None:
         write_hex(d / "rx_bytes.hex", list(rx_bytes) + [0x100], 256)   # 0x100 marks the end
         # the sender waits until this many bytes came out of TX (the program is then
@@ -391,6 +404,115 @@ def soc_echo():
     return p + epilogue(7), [], rx
 
 
+FEED_OFF = H.ADDR_FEED_CTRL - MMIO_BASE           # 0x70
+LANE_OFF = H.ADDR_LANE_L - MMIO_BASE              # 0x100
+TIN_OFF = H.ADDR_CYCLE + H.CYCLE_TIN_OFF - MMIO_BASE
+TOUT_OFF = H.ADDR_CYCLE + H.CYCLE_TOUT_OFF - MMIO_BASE
+DEMO_FEED = ROOT / "tb/vectors/feed/feed.hex"
+
+
+def demo_feed():
+    return [int(w, 16) for w in DEMO_FEED.read_text().split()]
+
+
+def market_probe():
+    """for tb_soc (Step 10): drives the feed unit + order book through MMIO and reads
+    their registers at exact moments: right after START (feed still running), while
+    it runs, after done; levels, counters, time stamps; a stop in the middle, a
+    restart, a symbol change in the middle. Every value read is stored in D-BRAM, and
+    tb_soc compares all of D-BRAM with the ISS, which models the hardware's timing to
+    the cycle (model/market_model.py). Exit code = polls until the first run was done."""
+    p = prologue()
+    k = [0]
+
+    def keep(reg):                                    # store a register to the next D-BRAM word
+        p.append(store("sw", reg, DBASE, 4 * k[0]))
+        k[0] += 1
+
+    def rd(off, reg=5):
+        p.append(load("lw", reg, MMIO, off))
+        keep(reg)
+
+    def wr(off, value, reg=6):
+        p.extend(li(reg, value))
+        p.append(store("sw", reg, MMIO, off))
+
+    wr(LANE_OFF + H.LANE_CFG_OFF, 3)
+    wr(FEED_OFF + H.FEED_COUNT_OFF, 60)
+    wr(FEED_OFF + H.FEED_START_OFF, 1)
+    for _ in range(8):                                # right after START, back to back
+        rd(FEED_OFF + H.FEED_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_BID_OFF)
+        rd(LANE_OFF + H.LANE_DEPTH_OFF)
+        rd(LANE_OFF + H.LANE_CNT_OFF)
+        rd(H.ADDR_CYCLE + H.CYCLE_TIN_OFF - MMIO_BASE)
+    # poll until done, counting polls in x20
+    p += [i_op("addi", 20, 0, 0)]
+    loop = len(p)
+    p += [load("lw", 7, MMIO, FEED_OFF + H.FEED_STATUS_OFF), i_op("addi", 20, 20, 1),
+          i_op("andi", 7, 7, 2), branch("beq", 7, 0, 4 * (loop - len(p) - 2))]
+    p[-1] = branch("beq", 7, 0, 4 * (loop - (len(p) - 1)))
+    keep(20)
+    for off in (FEED_OFF + H.FEED_STATUS_OFF, LANE_OFF + H.LANE_STATUS_OFF, LANE_OFF + H.LANE_STATUS_OFF,
+                LANE_OFF + H.LANE_BID_OFF, LANE_OFF + H.LANE_ASK_OFF, LANE_OFF + H.LANE_DEPTH_OFF,
+                LANE_OFF + H.LANE_LAST_OFF, LANE_OFF + H.LANE_CNT_OFF, LANE_OFF + H.LANE_CFG_OFF,
+                FEED_OFF + H.FEED_COUNT_OFF, TIN_OFF):
+        rd(off)
+    for side in (0, 1):                               # every level of both sides
+        for lvl in range(9):
+            wr(LANE_OFF + H.LANE_LEVEL_OFF, (side << 8) | lvl)
+            rd(LANE_OFF + H.LANE_LEVEL_OFF)
+    wr(LANE_OFF + H.LANE_SIGNAL_OFF, 2)
+    rd(TOUT_OFF)
+    rd(LANE_OFF + H.LANE_SIGNAL_OFF)
+    wr(LANE_OFF + H.LANE_SIGNAL_OFF, 7)               # ignored
+    rd(LANE_OFF + H.LANE_SIGNAL_OFF)
+    rd(TOUT_OFF)
+    # second run: symbol 5, stopped after a while
+    wr(LANE_OFF + H.LANE_CFG_OFF, 5)
+    wr(FEED_OFF + H.FEED_COUNT_OFF, 2000)             # cut to 1024
+    wr(FEED_OFF + H.FEED_START_OFF, 1)
+    for _ in range(25):
+        p += [NOP, NOP, NOP]
+        rd(LANE_OFF + H.LANE_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_BID_OFF)
+    wr(FEED_OFF + H.FEED_START_OFF, 0)                # stop
+    for _ in range(4):
+        rd(FEED_OFF + H.FEED_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_ASK_OFF)
+    rd(FEED_OFF + H.FEED_COUNT_OFF)
+    # third run: symbol 1, then switch to symbol 3 in the middle
+    wr(LANE_OFF + H.LANE_CFG_OFF, 1)
+    wr(FEED_OFF + H.FEED_COUNT_OFF, 300)
+    wr(FEED_OFF + H.FEED_START_OFF, 1)
+    for _ in range(30):
+        rd(LANE_OFF + H.LANE_DEPTH_OFF)
+    wr(LANE_OFF + H.LANE_CFG_OFF, 3)
+    for _ in range(30):
+        rd(LANE_OFF + H.LANE_STATUS_OFF)
+        rd(LANE_OFF + H.LANE_BID_OFF)
+    loop = len(p)
+    p += [load("lw", 7, MMIO, FEED_OFF + H.FEED_STATUS_OFF), i_op("andi", 7, 7, 2)]
+    p += [branch("beq", 7, 0, 4 * (loop - len(p)))]
+    for off in (LANE_OFF + H.LANE_STATUS_OFF, LANE_OFF + H.LANE_BID_OFF, LANE_OFF + H.LANE_ASK_OFF,
+                LANE_OFF + H.LANE_DEPTH_OFF, LANE_OFF + H.LANE_CNT_OFF, FEED_OFF + H.FEED_STATUS_OFF, TIN_OFF):
+        rd(off)
+    # short runs read back to back from the very START: one read every 3 cycles, started
+    # 0, 1 or 2 cycles later, so every edge is hit and a 1-cycle timing error shows up
+    for reg in (FEED_OFF + H.FEED_STATUS_OFF, LANE_OFF + H.LANE_BID_OFF, LANE_OFF + H.LANE_STATUS_OFF,
+                TIN_OFF, LANE_OFF + H.LANE_DEPTH_OFF):
+        for shift in range(3):
+            wr(LANE_OFF + H.LANE_CFG_OFF, 3)
+            wr(FEED_OFF + H.FEED_COUNT_OFF, 12)
+            wr(FEED_OFF + H.FEED_START_OFF, 1)
+            p += [NOP] * shift
+            for _ in range(8):
+                rd(reg)
+    return p + epilogue(20), []
+
+
 def d_branch_next():
     """taken branches / jumps whose target is the very next instruction: that
     instruction must run exactly once (the old flush logic ran it twice)"""
@@ -551,7 +673,7 @@ def random_programs(n, seed, length):
 # ============================================================================
 # smoke: the compiled C program
 # ============================================================================
-def compiled(name, rebuild, rx_bytes=None):
+def compiled(name, rebuild, rx_bytes=None, feed=None):
     """Run a compiled C program from sw/programs/<name> and write its vector folder.
     The saved program (imem.hex / dmem.hex in the vector folder) is used as it is, so
     running the tests never changes the program in the repo; only its answers are
@@ -562,7 +684,7 @@ def compiled(name, rebuild, rx_bytes=None):
         prog = load_hex_words(OUT / name / "imem.hex")
         dmem = load_hex_words(OUT / name / "dmem.hex")
         print(f"{name}: saved program, answers re-made by the ISS (--rebuild-c to recompile)")
-        return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True)
+        return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True, feed=feed)
     build = ROOT / "build" / name
     r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), name], cwd=ROOT,
                        capture_output=True, text=True)
@@ -572,13 +694,13 @@ def compiled(name, rebuild, rx_bytes=None):
             raise SystemExit(f"{name}: compile failed\n{r.stdout}{r.stderr}")
         if have:
             print(f"{name}: no RISC-V compiler, keeping the saved program")
-            return compiled(name, False, rx_bytes)
+            return compiled(name, False, rx_bytes, feed)
         print(f"{name}: no RISC-V compiler and no saved program; left out")
         return None
     prog = load_hex_words(build / "imem.hex")
     dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
     print(f"{name}: rebuilt from sw/programs/{name}")
-    return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True)
+    return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True, feed=feed)
 
 
 # what board_check receives in the tests (scripts/board_check.py sends the same bytes)
@@ -592,7 +714,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -618,11 +740,14 @@ def main():
         write_list("smoke", [("smoke", limit)] if limit else [])
     board = compiled("board_check", a.rebuild_c, rx_bytes=BOARD_RX)
     bench = compiled("benchmarks", a.rebuild_c)
+    demo = compiled("book_demo", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
     prog, dmem, rx = soc_echo()
     soc = [("soc_echo", emit("soc_echo", prog, dmem, rx_bytes=rx))]
+    prog, dmem = market_probe()
+    soc.append(("market_probe", emit("market_probe", prog, dmem, feed=demo_feed())))
     soc += [e for e in directed if e[0] == "cycle_read"]
     if (OUT / "smoke.lst").exists():
         soc += [tuple(l.split()[:1] + [int(l.split()[1])]) for l in (OUT / "smoke.lst").read_text().splitlines() if l]
@@ -630,6 +755,8 @@ def main():
         soc.append(("board_check", board))
     if bench:
         soc.append(("benchmarks", bench))
+    if demo:
+        soc.append(("book_demo", demo))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

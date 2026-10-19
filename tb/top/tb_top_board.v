@@ -5,8 +5,8 @@
 // WHY: tb_soc already checks the system. This checks the board wrapper on top of
 // it, the parts that only exist on the board: the 100 -> 50 MHz clock, the reset
 // button + clock-lock synchroniser, which UART pin is which, and the LEDs. It runs
-// the two programs that go on the board, board_check and benchmarks (Step 7), each
-// one twice: the memories are loaded once, like the bitstream does, and the second
+// the programs that go on the board, board_check, benchmarks (Step 7) and book_demo
+// (Step 10: feed unit + order book), each one twice: the memories are loaded once, like the bitstream does, and the second
 // run starts with a press of the reset button, like you would on the board.
 //
 // (In simulation the MMCM is replaced by a divide-by-2 flip-flop, see top_board.v.)
@@ -62,6 +62,7 @@ module tb_top_board;
     reg [7:0]  exp_b [0:MAXB-1];
     reg [31:0] rx_list [0:255];
     reg [31:0] load_buf [0:4095];
+    reg [63:0] feed_buf [0:1023];
     reg [31:0] e_addr, e_size, e_data, exp_exit;
     integer n_exp, n_rx, rx_wait, efd, n, i, b, cyc, errors = 0;
 
@@ -135,6 +136,12 @@ module tb_top_board;
             for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0;
             $sformat(fname, "%0s/core/%0s/dmem.hex", vec_dir, prog); $readmemh(fname, load_buf);
             for (i = 0; i < 4096; i = i + 1) dut.u_soc.u_dmem.mem[i] = load_buf[i];
+            // the market feed, if the program has one (the board build bakes it in too)
+            for (i = 0; i < 1024; i = i + 1) feed_buf[i] = 64'h0;
+            $sformat(fname, "%0s/core/%0s/feed.hex", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin $fclose(efd); $readmemh(fname, feed_buf); end
+            for (i = 0; i < 1024; i = i + 1) dut.u_soc.u_market.u_feed.u_mem.mem[i] = feed_buf[i];
             // expected UART bytes + exit code
             n_exp = 0; exp_exit = 32'hXXXX_XXXX;
             $sformat(fname, "%0s/core/%0s/exp_mmio.txt", vec_dir, prog);
@@ -200,6 +207,13 @@ module tb_top_board;
         // the benchmarks, the same way: loaded once, run, button, run again
         press_button;
         load_prog("benchmarks");
+        run_once(1);
+        press_button;
+        run_once(2);
+
+        // the book demo: the feed restarts and the book is emptied on every run
+        press_button;
+        load_prog("book_demo");
         run_once(1);
         press_button;
         run_once(2);

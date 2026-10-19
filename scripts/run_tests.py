@@ -48,6 +48,10 @@ LOG_DIR = ROOT / "results/logs"
 CORE_SRC = sorted(str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "rtl/core").glob("*.v")) \
     + ["rtl/mem/imem_bram.v", "rtl/mem/dmem_bram.v"]
 CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
+# the full system: core + memories + MMIO devices + feed unit + order book (Step 10)
+SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs.v", "rtl/periph/sync_fifo.v",
+           "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v",
+           "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 
@@ -116,6 +120,18 @@ TESTS = [
      "tb": "tb/orderbook/tb_feed_book.v",
      "src": ["rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
+    {"name": "py_market_model",
+     "about": "cycle-exact market model (used by the ISS): when the book, STATUS, done, drops, TIN appear; stop, restart, CFG",
+     "cmd": [PY, "model/tests/test_market_model.py"]},
+    {"name": "py_book_demo_ref",
+     "about": "book_demo's expected book (sw/programs/book_demo/book_exp.h) is up to date with the Python models",
+     "cmd": [PY, "model/book_demo_ref.py", "--check"]},
+    {"name": "market_regs",
+     "about": "feed + book on the MMIO bus: address decode, CFG/LEVEL/SIGNAL, whole run vs Python, STATUS bit0 set/clear rules",
+     "pre": [FEED_VECTORS, BOOK_VECTORS],
+     "tb": "tb/mmio/tb_market_regs.v",
+     "src": ["rtl/mmio/market_regs.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
+             "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "div_unit",
      "about": "divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random",
      "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v"], "inc": ["rtl/core"]},
@@ -143,15 +159,13 @@ TESTS = [
      "about": "full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, benchmarks, exit code vs ISS",
      "pre": [CORE_VECTORS],
      "tb": "tb/top/tb_soc.v",
-     "src": CORE_SRC + ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/periph/sync_fifo.v",
-                        "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"],
+     "src": CORE_SRC + SOC_SRC,
      "inc": ["rtl/core"]},
     {"name": "top_board",
      "about": "board top level through its pins: clock /2, reset button + lock, UART pins, LEDs; board_check and benchmarks, each run twice",
      "pre": [CORE_VECTORS],
      "tb": "tb/top/tb_top_board.v",
-     "src": CORE_SRC + ["rtl/top/top_board.v", "rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v",
-                        "rtl/periph/sync_fifo.v", "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"],
+     "src": CORE_SRC + ["rtl/top/top_board.v"] + SOC_SRC,
      "inc": ["rtl/core"]},
     {"name": "py_board_check",
      "about": "scripts/board_check.py against a pretend board: passes the right output, catches 1 wrong byte",

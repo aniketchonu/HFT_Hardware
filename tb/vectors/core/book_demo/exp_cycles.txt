@@ -1,0 +1,3 @@
+28901
+938
+# 13970 instructions + 2 x 2045 taken branches/jumps + 1 x 938 MMIO reads + 33 x 300 divides + 3 pipeline fill

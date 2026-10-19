@@ -18,12 +18,18 @@
 //      pin (with random gaps) and no receive overrun happens. If it also has
 //      rx_wait.txt (N), sending starts only after N bytes came out of TX, the
 //      same way scripts/board_check.py waits for the prompt on the board
+//   S5 if the folder has feed.hex, it is loaded into the feed memory (Step 10); if it
+//      has check_dmem, all of D-BRAM must equal the model's at the end (programs that
+//      read the feed unit / order book store what they read, so this checks every
+//      value against the cycle-exact Python model of the market hardware)
 //
 // Programs: soc_echo (receive 40 bytes, send each back + 1, using the status bits
 // like real software), cycle_read (cycle counter values, exit code = a measured
 // cycle difference), smoke (the C program, ~400 characters of output),
 // board_check (the program that goes on the board: timings + echo),
-// benchmarks (the 5 C benchmarks and the C library, Step 7).
+// benchmarks (the 5 C benchmarks and the C library, Step 7), market_probe (feed unit
+// and order book registers read at exact moments, Step 10), book_demo (C program
+// that plays the feed and prints the book, Step 10).
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
@@ -92,6 +98,8 @@ module tb_soc;
     reg [8*512-1:0] vec_dir, fname;
     reg [7:0]  exp_b [0:MAXB-1];
     reg [31:0] load_buf [0:4095];
+    reg [63:0] feed_buf [0:1023];
+    integer    dm_check, dm_bad;
     reg [31:0] e_addr, e_size, e_data, exp_exit;
     integer lst, efd, n, i, max_cycles, cyc, n_exp, n_prog;
 
@@ -113,6 +121,16 @@ module tb_soc;
             for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0;
             $sformat(fname, "%0s/core/%0s/dmem.hex", vec_dir, prog); $readmemh(fname, load_buf);
             for (i = 0; i < 4096; i = i + 1) dut.u_dmem.mem[i] = load_buf[i];
+            // S5: the program's market feed, if it has one
+            $sformat(fname, "%0s/core/%0s/feed.hex", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            for (i = 0; i < 1024; i = i + 1) feed_buf[i] = 64'h0;
+            if (efd != 0) begin $fclose(efd); $readmemh(fname, feed_buf); end
+            for (i = 0; i < 1024; i = i + 1) dut.u_market.u_feed.u_mem.mem[i] = feed_buf[i];
+            $sformat(fname, "%0s/core/%0s/check_dmem", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            dm_check = (efd != 0);
+            if (efd != 0) $fclose(efd);
             // expected output: UART TX writes and the exit code, from exp_mmio.txt
             n_exp = 0; exp_exit = 32'hXXXX_XXXX;
             $sformat(fname, "%0s/core/%0s/exp_mmio.txt", vec_dir, prog);
@@ -174,6 +192,22 @@ module tb_soc;
                     if (prog_errors < 4) $display("  byte %0d: %h, want %h", i, got_b[i], exp_b[i]);
                     fail("S3 UART byte differs");
                 end
+            // S5: all of D-BRAM
+            if (dm_check) begin
+                for (i = 0; i < 4096; i = i + 1) load_buf[i] = 32'h0;
+                $sformat(fname, "%0s/core/%0s/exp_dmem.hex", vec_dir, prog); $readmemh(fname, load_buf);
+                dm_bad = 0;
+                for (i = 0; i < 4096; i = i + 1)
+                    if (dut.u_dmem.mem[i] !== load_buf[i]) begin
+                        if (dm_bad < 6) $display("  D-BRAM word %0d (0x%h): %h, want %h", i, 32'h10000 + 4 * i,
+                                                 dut.u_dmem.mem[i], load_buf[i]);
+                        dm_bad = dm_bad + 1;
+                    end
+                if (dm_bad) begin
+                    $display("  %0d D-BRAM words differ", dm_bad);
+                    fail("S5 D-BRAM differs from the model");
+                end
+            end
             // S4
             if (overrun_seen) fail("S4 receive overrun");
             if (feed_go) fail("S4 not all RX bytes were sent before the program ended");
