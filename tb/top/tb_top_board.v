@@ -141,7 +141,7 @@ module tb_top_board;
             $sformat(fname, "%0s/core/%0s/feed.hex", vec_dir, prog);
             efd = $fopen(fname, "r");
             if (efd != 0) begin $fclose(efd); $readmemh(fname, feed_buf); end
-            for (i = 0; i < 1024; i = i + 1) dut.u_soc.u_market.u_feed.u_mem.mem[i] = feed_buf[i];
+            for (i = 0; i < 1024; i = i + 1) dut.u_soc.u_market.u_lanes.u_feed.u_mem.mem[i] = feed_buf[i];
             // expected UART bytes + exit code
             n_exp = 0; exp_exit = 32'hXXXX_XXXX;
             $sformat(fname, "%0s/core/%0s/exp_mmio.txt", vec_dir, prog);
