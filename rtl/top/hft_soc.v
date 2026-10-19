@@ -1,14 +1,16 @@
 // ============================================================================
-// hft_soc.v - the core with its memories and MMIO devices (HFT Steps 6, 10)
+// hft_soc.v - the core with its memories and MMIO devices (HFT Steps 6, 10, 13)
 //
 //   RISCV_CPU  --imem-->  imem_bram (16 KB program)
 //              --dmem-->  dmem_bram (16 KB data)
 //              --mmio-->  mmio_devices (UART, cycle counter, SYS)
-//                    \-->  market_regs  (feed unit + order book, Step 10)
+//                    \-->  market_regs  (feed unit, class table, lanes L / M / H with
+//                                        their order books; Steps 10, 13)
 //
 // The MMIO read data is the OR of both: each one answers 0 for addresses it
-// doesn't own. market_regs' time stamps (book updated / decision) go to the cycle
-// counter's TIN / TOUT registers.
+// doesn't own. Lane L's time stamps (book updated / decision) go to the cycle
+// counter's TIN / TOUT registers; each lane also keeps its own TIN / TOUT, taken
+// from the cycle counter.
 //
 // This is everything except the board-specific parts (clock divider, reset
 // button synchroniser, pins), which live in the board top level. Simulation
@@ -75,7 +77,7 @@ module hft_soc #(
         .clk(clk), .rst(!rst_n),
         .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_rd_strobe),
         .addr(mmio_addr), .wdata(mmio_wdata), .rdata(mkt_rdata), .hit(mkt_hit),
-        .stamp_in(mkt_stamp_in), .stamp_out(mkt_stamp_out));
+        .cycle(cycle_count[31:0]), .stamp_in(mkt_stamp_in), .stamp_out(mkt_stamp_out));
 
     assign mmio_rdata = dev_rdata | mkt_rdata;
     assign pc = imem_raddr;
