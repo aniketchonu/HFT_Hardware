@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -113,6 +113,33 @@ set_property top tb_feed_book [get_filesets sim_feed_book]
 set_property top_lib xil_defaultlib [get_filesets sim_feed_book]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_feed_book]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_feed_book]
+
+# classifier: class table: reset = all ignore, each symbol alone, 2000 random writes, all 32 lookups after each
+create_fileset -simset sim_classifier
+add_files -fileset sim_classifier [file join $root tb/feed/tb_classifier.v]
+set_property include_dirs $inc [get_filesets sim_classifier]
+set_property top tb_classifier [get_filesets sim_classifier]
+set_property top_lib xil_defaultlib [get_filesets sim_classifier]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_classifier]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_classifier]
+
+# dispatcher: dispatcher vs a model every cycle: right queue, waits when full, ignore never waits, flush/clear, counters saturate
+create_fileset -simset sim_dispatcher
+add_files -fileset sim_dispatcher [file join $root tb/feed/tb_dispatcher.v]
+set_property include_dirs $inc [get_filesets sim_dispatcher]
+set_property top tb_dispatcher [get_filesets sim_dispatcher]
+set_property top_lib xil_defaultlib [get_filesets sim_dispatcher]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_dispatcher]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_dispatcher]
+
+# market_lanes: feed -> 3 lanes vs the cycle model: 7 runs with held lanes, every book after every message on the model's edge
+create_fileset -simset sim_market_lanes
+add_files -fileset sim_market_lanes [file join $root tb/feed/tb_market_lanes.v]
+set_property include_dirs $inc [get_filesets sim_market_lanes]
+set_property top tb_market_lanes [get_filesets sim_market_lanes]
+set_property top_lib xil_defaultlib [get_filesets sim_market_lanes]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_market_lanes]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_market_lanes]
 
 # market_regs: feed + book on the MMIO bus: address decode, CFG/LEVEL/SIGNAL, whole run vs Python, STATUS bit0 set/clear rules
 create_fileset -simset sim_market_regs

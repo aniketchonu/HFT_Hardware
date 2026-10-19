@@ -54,6 +54,7 @@ SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs
            "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
+LANES_VECTORS = [PY, "model/gen_lanes_vectors.py"]
 
 TESTS = [
     {"name": "headers",
@@ -119,6 +120,22 @@ TESTS = [
      "pre": [FEED_VECTORS, BOOK_VECTORS],
      "tb": "tb/orderbook/tb_feed_book.v",
      "src": ["rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
+             "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
+    {"name": "py_lanes_model",
+     "about": "three-lane model: lane and edge of every message, queues fill -> feed waits, ignore, restart, table layout",
+     "cmd": [PY, "model/tests/test_lanes_model.py"]},
+    {"name": "classifier",
+     "about": "class table: reset = all ignore, each symbol alone, 2000 random writes, all 32 lookups after each",
+     "tb": "tb/feed/tb_classifier.v", "src": ["rtl/feed/classifier.v"]},
+    {"name": "dispatcher",
+     "about": "dispatcher vs a model every cycle: right queue, waits when full, ignore never waits, flush/clear, counters saturate",
+     "tb": "tb/feed/tb_dispatcher.v", "src": ["rtl/feed/dispatcher.v"]},
+    {"name": "market_lanes",
+     "about": "feed -> 3 lanes vs the cycle model: 7 runs with held lanes, every book after every message on the model's edge",
+     "pre": [FEED_VECTORS, LANES_VECTORS],
+     "tb": "tb/feed/tb_market_lanes.v",
+     "src": ["rtl/feed/market_lanes.v", "rtl/feed/classifier.v", "rtl/feed/dispatcher.v", "rtl/periph/sync_fifo.v",
+             "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "py_market_model",
      "about": "cycle-exact market model (used by the ISS): when the book, STATUS, done, drops, TIN appear; stop, restart, CFG",
