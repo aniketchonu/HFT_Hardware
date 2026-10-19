@@ -79,7 +79,8 @@ decision (buy or sell) to a SIGNAL register. A status bit tells it the book has
 changed since it last looked. The hardware stamps two times with the cycle counter:
 when the book last changed, and when a decision was written. The difference is the
 time from market data to decision, measured on the chip itself. In the Phase 0 demo
-(`sw/programs/book_demo`) it is 16 to 33 cycles, 0.3 to 0.7 microseconds at 50 MHz.
+(`sw/programs/book_demo`) it is 16 to 31 cycles, 0.3 to 0.6 microseconds at 50 MHz. Each of the
+three lanes has the same registers and its own time stamps (since Step 13).
 
 ### The three lanes
 
