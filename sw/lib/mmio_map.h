@@ -32,6 +32,13 @@
 #define FEED_START_OFF       0x0u
 #define FEED_COUNT_OFF       0x4u
 #define FEED_STATUS_OFF      0x8u
+#define CLS_LO_OFF           0x0u
+#define CLS_HI_OFF           0x4u
+#define CLS_IGN_OFF          0x8u
+#define CLASS_L              0x0u
+#define CLASS_M              0x1u
+#define CLASS_H              0x2u
+#define CLASS_IGNORE         0x3u
 #define SYS_EXIT_OFF         0x0u
 #define SYS_ID_OFF           0x4u
 #define LANE_STATUS_OFF      0x0u

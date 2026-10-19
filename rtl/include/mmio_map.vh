@@ -56,6 +56,14 @@
 `define FEED_START_OFF     8'h00   // W: bit0 1 = start from message 0, 0 = stop
 `define FEED_COUNT_OFF     8'h04   // RW: number of messages to play (max 1024)
 `define FEED_STATUS_OFF    8'h08   // R: bit0 running, bit1 done, [15:8] reserved-type msgs dropped, [31:16] bad checksums
+// classifier: which lane each stock goes to (Step 12; on the bus from Step 13)
+`define CLS_LO_OFF         8'h00   // RW: classes of symbols 0-15, 2 bits each (symbol s at [2s+1:2s])
+`define CLS_HI_OFF         8'h04   // RW: classes of symbols 16-31 (symbol s at [2(s-16)+1:2(s-16)])
+`define CLS_IGN_OFF        8'h08   // R: messages dropped because their stock's class is "ignore"
+`define CLASS_L            2'd0    // class codes in the table
+`define CLASS_M            2'd1
+`define CLASS_H            2'd2
+`define CLASS_IGNORE       2'd3    // every symbol after reset
 // system
 `define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
 `define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
