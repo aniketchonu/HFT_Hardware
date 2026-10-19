@@ -80,9 +80,10 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_book_model` | `model/tests/test_book_model.py` | Book model rules one by one on hand-worked cases (sorting, same price, partial cancel, removal, missing price, full side, caps, other symbols, last trade, clear, line format), and sorted / unique / at most DEPTH levels over 9,000 random messages |
 | `order_book` | `tb/orderbook/tb_order_book.v` | Three books (DEPTH 4, 8, 16) on the same 3,000 operations from Python (narrow price band so every depth overflows, missing prices, 65535 caps, other symbols, two clears) with random idle cycles carrying junk: the whole state of every book after every operation, best_* = level 0, the read port, `updated` exactly after our symbol's messages, `msg_ready` always 1; plus a hand-written sequence without Python |
 | `feed_book` | `tb/orderbook/tb_feed_book.v` | Feed unit + order book (DEPTH 8): the 1024-message feed played for 4 symbols; the whole book equals the model after every hand-over, `updated` after exactly our symbol's hand-overs, the book never makes the feed wait (done at START + 1024 + 3) |
-| `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing: when a message shows in the book, when done and the drop counts show, STATUS bit0 set/clear (including a change on the read's edge), TIN with a counter restart, stop, restart, CFG, LEVEL, SIGNAL, COUNT 0 |
+| `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing (three lanes since Step 13): when a message shows in its lane's book (START + 4 + i), each lane gets its stocks, ignored stocks counted, the class looked up at the hand-over, done and drop counts, STATUS bit0 per lane (a change on the read's edge wins), TIN per lane with a counter restart, TOUT, stop (the hand-over on the stop edge is lost), restart, CFG empties one lane only, COUNT 0 |
 | `py_book_demo_ref` | `model/book_demo_ref.py --check` | book_demo's expected book (`book_exp.h`) is up to date with the demo feed and the Python models |
-| `market_regs` | `tb/mmio/tb_market_regs.v` | Feed + book through the MMIO bus: address decode (only the feed and lane L addresses are ours), CFG / LEVEL / SIGNAL (1/2 kept and stamped once, others ignored), a whole run for stock 3 with every register and every level equal to Python, `stamp_in` once per book change, STATUS bit0 rules (only a strobed read clears it, a change on the read's edge wins), START and CFG empty the book |
+| `py_lanes_check_ref` | `model/lanes_check_ref.py --check` | lanes_check's expected books (`lanes_exp.h`) are up to date with the demo feed and the lanes model |
+| `market_regs` | `tb/mmio/tb_market_regs.v` | Feed, class table and three lanes through the MMIO bus: address decode (feed, classifier, lanes L / M / H are ours, nothing else), per lane CFG / LEVEL / SIGNAL (1/2 kept, TOUT = the cycle of the write, others ignored; only lane L pulses stamp_out), a whole run with stocks 3 / 6 / 9 in lanes L / M / H: every register and level of each lane equal to Python, IGN, one book change per message of the lane's stock, TIN = cycle of the last change; STATUS bit0 per lane (another lane's change or read doesn't touch it, only a strobed read clears it, a change on the read's edge wins); START empties all books, CFG one; class table read / write |
 | `py_lanes_model` | `model/tests/test_lanes_model.py` | The three-lane model on hand-worked feeds: lane and edge of every message (START + 4 + i), dropped words leave gaps, a full queue makes the feed wait and nothing is lost, a held lane doesn't stop the others until its queue is full, ignored stocks never wait, table bit layout |
 | `classifier` | `tb/feed/tb_classifier.v` | Class table: reset = all ignore, each symbol set alone to L / M / H, 2,000 random writes with read-back and all 32 lookups after each, a write to one word leaves the other alone, reset |
 | `dispatcher` | `tb/feed/tb_dispatcher.v` | Every cycle against a model: each class goes to exactly its queue, waits while that queue is full (the others don't matter), ignore never waits, push data, flush (nothing counted) and clear, 30,000 random cycles, counters stop at 65535 |
@@ -93,7 +94,7 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
 | `core_bench` | `tb/core/tb_core.v` + `SUITE=bench` | the 5 C benchmarks (add, sub, sort, fib, xor) and the C library on the core: registers, all of D-BRAM, every UART byte (including the printed cycle counts) and the exact total cycle count (C8) |
 | `py_bench_ref` | `model/tests/test_bench_ref.py` | the Python reference on hand-worked cases; `bench_data.c/.h` up to date; the benchmark program's output (saved program, and a fresh build from the C source if a compiler is there) has exactly Python's answers, all PASS, and a `printf` line identical to Python's `%` formatting |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS, feed unit, order book), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) and `book_demo` (the trading demo: decisions and latencies printed must match the model) |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS, feed unit, order book), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT |
 | `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once) |
 | `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2 |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
@@ -321,6 +322,31 @@ Mutation check (Step 12), each one fails at least one test:
 | model: a full queue can't take a message on the edge it gives one up | market_lanes |
 | model: queues hold 9 | py_lanes_model, market_lanes |
 | model: books one edge early | py_lanes_model, market_lanes |
+
+Mutation check (Step 13), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| lane address decode off by one | market_regs, soc |
+| SIGNAL / TOUT take any value | market_regs, soc |
+| every lane's decision pulses the counter's TOUT | market_regs, soc |
+| every lane's book change pulses the counter's TIN | market_regs |
+| lane L's CFG empties every book | market_regs, soc |
+| START doesn't empty the books | market_regs, soc |
+| a STATUS read clears every lane's bit | market_regs, soc |
+| TIN stamped by any lane's change | market_regs, soc |
+| IGN shows lane L's count instead | market_regs, soc |
+| CLS_HI writes go to CLS_LO | market_regs, soc |
+| one LEVEL select shared by the lanes | market_regs |
+| model: no edge in the queue (Phase 0 timing) | py_market_model, soc |
+| model: class looked up one edge late | py_market_model |
+| model: CFG empties every book | py_market_model, soc |
+| model: TOUT one cycle late | soc |
+| model: IGN counts every message | soc |
+
+Also fixed in Step 13: `run_tests.py` reported a failing Python test as SKIP when its number of
+passing cases ended in 0 ("10 passed" contains "0 passed"). A file now counts as SKIP only when all
+of its cases were skipped and nothing failed.
 
 ## Adding a test
 
