@@ -108,8 +108,9 @@ this up with measured cycle counts and clock speeds.
 
 Each core has its own program memory and its own data memory, so its normal loads and
 stores never wait for another core and its timing stays a formula. Shared between the
-lanes: a small shared memory for passing data, behind a 3-way arbiter (fixed priority
-H, then L, then M; the core that loses waits exactly 1 cycle), a mailbox between the
+lanes: a small shared memory for passing data (1 KB at 0xF000_1000), behind a 3-way
+arbiter (the core waiting longest first, then H, L, M; a core that loses waits one
+cycle and asks again, never more than 2 cycles in a row), a mailbox between the
 cores with a "kill" broadcast, cycle counters per lane, and one output merger that
 sends what the cores print over the UART, whole lines at a time, each tagged with its
 lane.
