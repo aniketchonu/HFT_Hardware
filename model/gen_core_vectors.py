@@ -29,8 +29,9 @@ Suites:
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
-              benchmarks, market_probe and book_demo (feed unit + order book, Step 10;
-              they get the demo feed tb/vectors/feed/feed.hex)
+              benchmarks, market_probe and book_demo (feed unit + order book, Step 10),
+              lanes_check (one core watching the three lanes, Step 13); the last
+              three get the demo feed tb/vectors/feed/feed.hex
 
 The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
@@ -406,6 +407,9 @@ def soc_echo():
 
 FEED_OFF = H.ADDR_FEED_CTRL - MMIO_BASE           # 0x70
 LANE_OFF = H.ADDR_LANE_L - MMIO_BASE              # 0x100
+MLANE = H.ADDR_LANE_M - MMIO_BASE                 # 0x200
+HLANE = H.ADDR_LANE_H - MMIO_BASE                 # 0x300
+CLS_OFF = H.ADDR_CLASSIFIER - MMIO_BASE           # 0x60
 TIN_OFF = H.ADDR_CYCLE + H.CYCLE_TIN_OFF - MMIO_BASE
 TOUT_OFF = H.ADDR_CYCLE + H.CYCLE_TOUT_OFF - MMIO_BASE
 DEMO_FEED = ROOT / "tb/vectors/feed/feed.hex"
@@ -426,6 +430,9 @@ def market_probe():
     k = [0]
 
     def keep(reg):                                    # store a register to the next D-BRAM word
+        if 4 * k[0] > 2044:                           # past the store offset's reach: move the base on
+            p.append(i_op("addi", DBASE, DBASE, 2000))
+            k[0] -= 500
         p.append(store("sw", reg, DBASE, 4 * k[0]))
         k[0] += 1
 
@@ -437,6 +444,8 @@ def market_probe():
         p.extend(li(reg, value))
         p.append(store("sw", reg, MMIO, off))
 
+    wr(CLS_OFF + H.CLS_LO_OFF, 0)                     # every stock -> lane L (Step 13: the reset table ignores all)
+    wr(CLS_OFF + H.CLS_HI_OFF, 0)
     wr(LANE_OFF + H.LANE_CFG_OFF, 3)
     wr(FEED_OFF + H.FEED_COUNT_OFF, 60)
     wr(FEED_OFF + H.FEED_START_OFF, 1)
@@ -510,6 +519,50 @@ def market_probe():
             p += [NOP] * shift
             for _ in range(8):
                 rd(reg)
+    # three lanes (Step 13): stock 3 -> L, 6 -> M, 9 -> H, the rest ignored
+    lo = sum(c << (2 * s) for s, c in ((3, 0), (6, 1), (9, 2)))
+    lo |= sum(3 << (2 * s) for s in range(16) if s not in (3, 6, 9))
+    wr(CLS_OFF + H.CLS_LO_OFF, lo)
+    wr(CLS_OFF + H.CLS_HI_OFF, 0xFFFFFFFF)
+    rd(CLS_OFF + H.CLS_LO_OFF)
+    rd(CLS_OFF + H.CLS_HI_OFF)
+    for lane, sym in ((0, 3), (1, 6), (2, 9)):
+        wr(LANE_OFF + 0x100 * lane + H.LANE_CFG_OFF, sym)
+    for reg in (MLANE + H.LANE_STATUS_OFF, HLANE + H.LANE_BID_OFF, HLANE + H.LANE_TIN_OFF,
+                CLS_OFF + H.CLS_IGN_OFF, MLANE + H.LANE_DEPTH_OFF):
+        for shift in range(3):                        # back to back from START, every clock residue
+            wr(FEED_OFF + H.FEED_COUNT_OFF, 40)
+            wr(FEED_OFF + H.FEED_START_OFF, 1)
+            p += [NOP] * shift
+            for _ in range(12):
+                rd(reg)
+    wr(FEED_OFF + H.FEED_COUNT_OFF, 400)
+    wr(FEED_OFF + H.FEED_START_OFF, 1)
+    for _ in range(20):
+        rd(MLANE + H.LANE_STATUS_OFF)
+        rd(HLANE + H.LANE_ASK_OFF)
+        rd(LANE_OFF + H.LANE_TIN_OFF)
+    wr(MLANE + H.LANE_CFG_OFF, 4)                     # lane M switches stock in the middle (only M is emptied)
+    wr(HLANE + H.LANE_SIGNAL_OFF, 1)
+    wr(MLANE + H.LANE_SIGNAL_OFF, 2)
+    wr(MLANE + H.LANE_SIGNAL_OFF, 9)                  # ignored
+    for reg in (HLANE + H.LANE_TOUT_OFF, MLANE + H.LANE_TOUT_OFF, LANE_OFF + H.LANE_TOUT_OFF, TOUT_OFF,
+                MLANE + H.LANE_SIGNAL_OFF, HLANE + H.LANE_SIGNAL_OFF, MLANE + H.LANE_CFG_OFF):
+        rd(reg)
+    loop = len(p)
+    p += [load("lw", 7, MMIO, FEED_OFF + H.FEED_STATUS_OFF), i_op("andi", 7, 7, 2)]
+    p += [branch("beq", 7, 0, 4 * (loop - len(p)))]
+    for lane_off in (LANE_OFF, MLANE, HLANE):
+        for off in (H.LANE_STATUS_OFF, H.LANE_BID_OFF, H.LANE_ASK_OFF, H.LANE_DEPTH_OFF, H.LANE_LAST_OFF,
+                    H.LANE_CNT_OFF, H.LANE_TIN_OFF, H.LANE_IND_OFF, 0x2C):
+            rd(lane_off + off)
+        for side in (0, 1):
+            for lvl in (0, 3, 7, 8):
+                wr(lane_off + H.LANE_LEVEL_OFF, (side << 8) | lvl)
+                rd(lane_off + H.LANE_LEVEL_OFF)
+    rd(CLS_OFF + H.CLS_IGN_OFF)
+    rd(CLS_OFF + 0xC)                                 # nothing there: 0
+    rd(TIN_OFF)
     return p + epilogue(20), []
 
 
@@ -714,7 +767,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -741,6 +794,7 @@ def main():
     board = compiled("board_check", a.rebuild_c, rx_bytes=BOARD_RX)
     bench = compiled("benchmarks", a.rebuild_c)
     demo = compiled("book_demo", a.rebuild_c, feed=demo_feed())
+    lanes = compiled("lanes_check", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -757,6 +811,8 @@ def main():
         soc.append(("benchmarks", bench))
     if demo:
         soc.append(("book_demo", demo))
+    if lanes:
+        soc.append(("lanes_check", lanes))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 
