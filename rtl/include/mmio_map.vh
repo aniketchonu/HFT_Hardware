@@ -53,9 +53,9 @@
 `define CYCLE_TIN_OFF      8'h08   // R: time stamp of last message in
 `define CYCLE_TOUT_OFF     8'h0C   // R: time stamp of last decision out
 // feed control
-`define FEED_START_OFF     8'h00   // W: bit0 start/stop
-`define FEED_COUNT_OFF     8'h04   // W: number of messages in feed BRAM
-`define FEED_STATUS_OFF    8'h08   // R: bit0 running, bit1 done, [31:16] bad checksums
+`define FEED_START_OFF     8'h00   // W: bit0 1 = start from message 0, 0 = stop
+`define FEED_COUNT_OFF     8'h04   // RW: number of messages to play (max 1024)
+`define FEED_STATUS_OFF    8'h08   // R: bit0 running, bit1 done, [15:8] reserved-type msgs dropped, [31:16] bad checksums
 // system
 `define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
 `define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
