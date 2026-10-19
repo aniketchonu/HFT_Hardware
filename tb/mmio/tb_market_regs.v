@@ -1,30 +1,36 @@
 // ============================================================================
-// tb_market_regs.v - tests rtl/mmio/market_regs.v: the feed unit and the order
-//                    book as the core sees them, through the MMIO bus
+// tb_market_regs.v - tests rtl/mmio/market_regs.v: the feed unit, the class table
+//                    and the three lanes as the core sees them, through the MMIO bus
 //
 // WHY: the core only ever sees the trading hardware through these registers. A
-// wrong address, a STATUS bit that clears at the wrong moment (or twice), a level
-// select that picks the wrong level, a decision that isn't stamped: the program
-// would make decisions on wrong data and the latency numbers would be wrong.
+// wrong address, a lane answering for another lane, a STATUS bit that clears at
+// the wrong moment, a level select that picks the wrong level, a decision that
+// isn't stamped: the program would make decisions on wrong data and the latency
+// numbers would be wrong.
 //
 // The bus is driven like the core drives it (rtl/core/RISCV_CPU.v): a store is
 // one cycle of en + wen; a load is en + ren with rd_strobe in the one cycle its
-// data is taken. The feed is tb/vectors/feed_test/feed.hex; the book at the end
-// of a run comes from the Python models (tb/vectors/book/feed_exp_s3.txt, last
-// line).
+// data is taken. The cycle counter input is a counter in this testbench. The feed
+// is tb/vectors/feed_test/feed.hex; the books at the end of a run come from the
+// Python models (tb/vectors/book/feed_exp_s<stock>.txt, last line).
 //
 // Tests:
-//   M1 reset: every register reads 0, hit only for the feed and lane L addresses,
-//      other MMIO addresses (UART, counter, SYS, lane M) are not ours and read 0
-//   M2 CFG reads back; LEVEL select; SIGNAL keeps 1 / 2 and pulses stamp_out once
-//      per write, ignores other values (no stamp)
-//   M3 a whole run for stock 3: STATUS / COUNT of the feed; at the end BID, ASK,
-//      DEPTH, LAST, CNT, the level counts and every level (through LEVEL) equal the
-//      Python model; stamp_in pulses exactly when the book changes for stock 3
-//   M4 STATUS bit0: set by a book change, stays set until a STATUS read takes it
-//      (a load cycle without rd_strobe doesn't clear it), cleared by that read; a
-//      change in the very cycle of the read wins (bit stays set)
-//   M5 starting the feed and writing CFG empty the book and clear STATUS bit0
+//   M1 reset: every register reads 0 except the class table (all 3 = ignore);
+//      hit only for the feed, classifier and lane L / M / H addresses; other MMIO
+//      addresses (UART, counter, mailbox, 0x80, 0x400, 0xF000_1100) are not ours
+//   M2 for each lane: CFG reads back; LEVEL; SIGNAL keeps 1 / 2 and stamps that
+//      lane's TOUT with the cycle counter, ignores other values; only lane L's
+//      decisions pulse stamp_out
+//   M3 a whole run: stock 3 -> L, 6 -> M, 9 -> H, the rest ignored. At the end
+//      every lane's BID, ASK, DEPTH, LAST, CNT, level counts and every level equal
+//      the Python model for its stock; IGN = the other stocks' messages; each lane's
+//      book changed exactly once per message of its stock; TIN = cycle counter at
+//      its last change; stamp_in = lane L's changes
+//   M4 STATUS bit0 of each lane: set by its book's change only, stays set until a
+//      STATUS read of that lane takes it (no rd_strobe: no clear; another lane's
+//      read: no clear); a change in the very cycle of the read wins
+//   M5 START empties all three books; CFG of one lane empties only that book
+//   M6 class table: write / read back both words; IGN and +C can't be written
 //
 // Run:  python scripts/run_tests.py market_regs
 // Pass: prints "TEST PASSED"
@@ -33,23 +39,29 @@
 
 module tb_market_regs;
     localparam T = 10, DEPTH = 8;
-    localparam [31:0] FEED = 32'hF000_0070, LANE = 32'hF000_0100;
+    localparam [31:0] FEED = 32'hF000_0070, CLS = 32'hF000_0060;
 
     reg clk = 0;
     always #(T/2) clk = ~clk;
 
     reg         rst = 1, en = 0, wen = 0, ren = 0, rd_strobe = 0;
-    reg  [31:0] addr = 0, wdata = 0;
+    reg  [31:0] addr = 0, wdata = 0, cycle = 0;
     wire [31:0] rdata;
     wire        hit, stamp_in, stamp_out;
 
-    market_regs #(.DEPTH(DEPTH)) dut (.clk(clk), .rst(rst), .en(en), .wen(wen), .ren(ren),
+    market_regs dut (.clk(clk), .rst(rst), .en(en), .wen(wen), .ren(ren),
         .rd_strobe(rd_strobe), .addr(addr), .wdata(wdata), .rdata(rdata), .hit(hit),
-        .stamp_in(stamp_in), .stamp_out(stamp_out));
+        .cycle(cycle), .stamp_in(stamp_in), .stamp_out(stamp_out));
 
-    integer errors = 0, i, r, efd, n_lines;
+    always @(posedge clk) cycle <= cycle + 1;
+
+    integer errors = 0, i, l, r, efd, n_lines, s;
     reg [8*512-1:0] vec_dir, fname;
-    reg [31:0] v;
+    reg [31:0] v, w, lo;
+
+    function [31:0] LANE(input integer lane);
+        LANE = 32'hF000_0100 + 32'h100 * lane;
+    endfunction
 
     task fail(input [8*64-1:0] msg);
         begin
@@ -75,144 +87,225 @@ module tb_market_regs;
         end
     endtask
 
-    // ---- watchers ----
-    integer n_stamp_in = 0, n_stamp_out = 0, n_book_changes = 0;
+    // ---- watchers: book changes per lane, the cycle value at the last one, stamps ----
+    wire [2:0] upd = dut.updated;
+    integer n_stamp_in = 0, n_stamp_out = 0;
+    integer n_chg [0:2];
+    reg [31:0] last_chg [0:2];
     always @(posedge clk) begin
         if (stamp_in) n_stamp_in = n_stamp_in + 1;
         if (stamp_out) n_stamp_out = n_stamp_out + 1;
-        if (dut.u_book.updated) n_book_changes = n_book_changes + 1;
+        for (s = 0; s < 3; s = s + 1)
+            if (upd[s]) begin n_chg[s] = n_chg[s] + 1; last_chg[s] = cycle; end
     end
 
-    // one clock edge with the book's `updated` high (as if a message of our stock was
-    // applied): force it for the edge, then put it back to 0 right after the edge
-    task pulse_updated_now;          // call just before a rising edge (after a falling edge)
+    // one clock edge with lane `lane`'s book `updated` high (as if a message of its
+    // stock was applied): force it for the edge, then let it go right after
+    task pulse_updated_now(input integer lane);          // call just before a rising edge
         begin
-            force dut.u_book.updated = 1'b1;
+            case (lane)
+                0: force dut.u_lanes.lane[0].u_book.updated = 1'b1;
+                1: force dut.u_lanes.lane[1].u_book.updated = 1'b1;
+                default: force dut.u_lanes.lane[2].u_book.updated = 1'b1;
+            endcase
             @(posedge clk); #1;
-            release dut.u_book.updated;
-            dut.u_book.updated = 1'b0;
+            case (lane)
+                0: begin release dut.u_lanes.lane[0].u_book.updated; dut.u_lanes.lane[0].u_book.updated = 1'b0; end
+                1: begin release dut.u_lanes.lane[1].u_book.updated; dut.u_lanes.lane[1].u_book.updated = 1'b0; end
+                default: begin release dut.u_lanes.lane[2].u_book.updated; dut.u_lanes.lane[2].u_book.updated = 1'b0; end
+            endcase
         end
     endtask
 
     initial begin
-        #(T * 100_000);
+        #(T * 200_000);
         $display("FAIL watchdog timeout");
         $display("TEST FAILED");
         $finish;
     end
 
     reg [63:0] feed_buf [0:1023];
-    integer e_total, e_ours, e_bn, e_an, e_ov, e_ms, e_lt, v1, v2;
-    reg [15:0] e_bp [0:DEPTH-1], e_bq [0:DEPTH-1], e_ap [0:DEPTH-1], e_aq [0:DEPTH-1];
-    integer line;
+    integer e_total, e_ours [0:2], e_bn [0:2], e_an [0:2], e_ov [0:2], e_ms [0:2], e_lt [0:2], v1, v2, line;
+    reg [15:0] e_bp [0:3*DEPTH-1], e_bq [0:3*DEPTH-1], e_ap [0:3*DEPTH-1], e_aq [0:3*DEPTH-1];
+    integer syms [0:2];
     initial begin
         if (!$value$plusargs("VECDIR=%s", vec_dir)) vec_dir = "tb/vectors";
         for (i = 0; i < 1024; i = i + 1) feed_buf[i] = 64'h0;
         $sformat(fname, "%0s/feed_test/feed.hex", vec_dir);
         $readmemh(fname, feed_buf);
-        for (i = 0; i < 1024; i = i + 1) dut.u_feed.u_mem.mem[i] = feed_buf[i];
-        // the book the model ends with for stock 3 (last line of feed_exp_s3.txt)
-        $sformat(fname, "%0s/book/feed_exp_s3.txt", vec_dir);
-        efd = $fopen(fname, "r");
-        if (efd == 0) begin
-            $display("FAIL cannot open %0s (run python model/gen_book_vectors.py)", fname);
-            $display("TEST FAILED");
-            $finish;
+        for (i = 0; i < 1024; i = i + 1) dut.u_lanes.u_feed.u_mem.mem[i] = feed_buf[i];
+        // the books the model ends with for stocks 3, 6, 9 (last line of feed_exp_s<S>.txt)
+        syms[0] = 3; syms[1] = 6; syms[2] = 9;
+        for (l = 0; l < 3; l = l + 1) begin
+            n_chg[l] = 0; last_chg[l] = 0;
+            $sformat(fname, "%0s/book/feed_exp_s%0d.txt", vec_dir, syms[l]);
+            efd = $fopen(fname, "r");
+            if (efd == 0) begin
+                $display("FAIL cannot open %0s (run python model/gen_book_vectors.py)", fname);
+                $display("TEST FAILED");
+                $finish;
+            end
+            r = $fscanf(efd, "%d %d\n", e_total, e_ours[l]);
+            for (line = 0; line < e_total; line = line + 1) begin
+                r = $fscanf(efd, "%h %h %h %h %h", e_bn[l], e_an[l], e_ov[l], e_ms[l], e_lt[l]);
+                for (i = 0; i < DEPTH; i = i + 1) begin
+                    r = $fscanf(efd, "%h %h", v1, v2); e_bp[l*DEPTH+i] = v1; e_bq[l*DEPTH+i] = v2;
+                end
+                for (i = 0; i < DEPTH; i = i + 1) begin
+                    r = $fscanf(efd, "%h %h", v1, v2); e_ap[l*DEPTH+i] = v1; e_aq[l*DEPTH+i] = v2;
+                end
+            end
+            $fclose(efd);
         end
-        r = $fscanf(efd, "%d %d\n", e_total, e_ours);
-        for (line = 0; line < e_total; line = line + 1) begin
-            r = $fscanf(efd, "%h %h %h %h %h", e_bn, e_an, e_ov, e_ms, e_lt);
-            for (i = 0; i < DEPTH; i = i + 1) begin r = $fscanf(efd, "%h %h", v1, v2); e_bp[i] = v1; e_bq[i] = v2; end
-            for (i = 0; i < DEPTH; i = i + 1) begin r = $fscanf(efd, "%h %h", v1, v2); e_ap[i] = v1; e_aq[i] = v2; end
-        end
-        $fclose(efd);
 
-        // M1
+        // ---- M1 ----
         repeat (3) @(negedge clk);
         rst = 0;
         for (i = 0; i < 16; i = i + 4) begin rd(FEED + i, v); if (v !== 0) fail("M1 feed register not 0"); end
-        for (i = 0; i < 64; i = i + 4) begin rd(LANE + i, v); if (v !== 0) fail("M1 lane register not 0"); end
+        rd(CLS + 0, v); if (v !== 32'hFFFF_FFFF) fail("M1 CLS_LO not all ignore");
+        rd(CLS + 4, v); if (v !== 32'hFFFF_FFFF) fail("M1 CLS_HI not all ignore");
+        rd(CLS + 8, v); if (v !== 0) fail("M1 IGN not 0");
+        rd(CLS + 12, v); if (v !== 0) fail("M1 CLS +C not 0");
+        for (l = 0; l < 3; l = l + 1)
+            for (i = 0; i < 64; i = i + 4) begin rd(LANE(l) + i, v); if (v !== 0) fail("M1 lane register not 0"); end
         @(negedge clk); en = 1; ren = 1;
         addr = FEED + 8;          #1 if (!hit) fail("M1 feed address not ours");
-        addr = LANE + 32'h3C;     #1 if (!hit) fail("M1 lane address not ours");
+        addr = CLS + 8;           #1 if (!hit) fail("M1 classifier address not ours");
+        addr = LANE(0) + 32'h3C;  #1 if (!hit) fail("M1 lane L address not ours");
+        addr = LANE(1) + 32'h24;  #1 if (!hit) fail("M1 lane M address not ours");
+        addr = LANE(2);           #1 if (!hit) fail("M1 lane H address not ours");
         addr = 32'hF000_0000;     #1 if (hit || rdata !== 0) fail("M1 UART address taken");
         addr = 32'hF000_0040;     #1 if (hit || rdata !== 0) fail("M1 counter address taken");
+        addr = 32'hF000_0050;     #1 if (hit || rdata !== 0) fail("M1 mailbox address taken");
         addr = 32'hF000_0080;     #1 if (hit || rdata !== 0) fail("M1 0x80 taken");
-        addr = 32'hF000_0200;     #1 if (hit || rdata !== 0) fail("M1 lane M address taken");
-        en = 0;                   #1 if (hit) fail("M1 hit without en");
+        addr = 32'hF000_0400;     #1 if (hit || rdata !== 0) fail("M1 0x400 taken");
+        addr = 32'hF000_1100;     #1 if (hit || rdata !== 0) fail("M1 0xF000_1100 taken");
+        addr = 32'hE000_0100;     #1 if (hit) fail("M1 0xE000_0100 taken");
+        en = 0; addr = LANE(1);   #1 if (hit) fail("M1 hit without en");
         ren = 0;
 
-        // M2
-        wr(LANE + 32'h20, 32'hFFFF_FFE5); rd(LANE + 32'h20, v);
-        if (v !== 32'd5) fail("M2 CFG does not read back [4:0]");
-        wr(LANE + 32'h3C, 32'd2); rd(LANE + 32'h3C, v);
-        if (v !== 32'd2 || n_stamp_out != 1) fail("M2 SIGNAL 2 not kept or not stamped once");
-        wr(LANE + 32'h3C, 32'd7); rd(LANE + 32'h3C, v);
-        if (v !== 32'd2 || n_stamp_out != 1) fail("M2 SIGNAL 7 not ignored");
-        wr(LANE + 32'h3C, 32'h0101_0101); rd(LANE + 32'h3C, v);
-        if (v !== 32'd2 || n_stamp_out != 1) fail("M2 SIGNAL with high bits set not ignored");
-        wr(LANE + 32'h3C, 32'd1); rd(LANE + 32'h3C, v);
-        if (v !== 32'd1 || n_stamp_out != 2) fail("M2 SIGNAL 1 not kept or not stamped");
+        // ---- M2: per lane CFG, LEVEL select, SIGNAL + TOUT ----
+        for (l = 0; l < 3; l = l + 1) begin
+            wr(LANE(l) + 32'h20, 32'hFFFF_FFE0 | (5 + l));
+        end
+        for (l = 0; l < 3; l = l + 1) begin
+            rd(LANE(l) + 32'h20, v); if (v !== 5 + l) fail("M2 CFG does not read back [4:0] (or lanes mixed up)");
+        end
+        n_stamp_out = 0;
+        for (l = 0; l < 3; l = l + 1) begin
+            @(negedge clk); en = 1; wen = 1; addr = LANE(l) + 32'h3C; wdata = 2 - (l % 2); w = cycle;
+            @(negedge clk); en = 0; wen = 0;
+            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL not kept");
+            rd(LANE(l) + 32'h28, v); if (v !== w) fail("M2 TOUT not the cycle of the SIGNAL write");
+            wr(LANE(l) + 32'h3C, 32'd7);
+            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL 7 not ignored");
+            rd(LANE(l) + 32'h28, v); if (v !== w) fail("M2 SIGNAL 7 stamped TOUT");
+            wr(LANE(l) + 32'h3C, 32'h0101_0101);
+            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL with high bits set not ignored");
+        end
+        if (n_stamp_out != 1) fail("M2 stamp_out must be lane L's decisions only");
+        for (l = 0; l < 3; l = l + 1) begin
+            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 a lane's SIGNAL changed by another lane");
+        end
 
-        // M3: a whole run for stock 3
-        wr(LANE + 32'h20, 3);
+        // ---- M3: a whole run, stock 3 -> L, 6 -> M, 9 -> H, the rest ignored ----
+        lo = 32'hFFFF_FFFF;
+        lo[7:6] = 2'd0; lo[13:12] = 2'd1; lo[19:18] = 2'd2;
+        wr(CLS + 0, lo);
+        for (l = 0; l < 3; l = l + 1) wr(LANE(l) + 32'h20, syms[l]);
         wr(FEED + 4, 1024);
         rd(FEED + 4, v); if (v !== 1024) fail("M3 COUNT");
-        n_stamp_in = 0; n_book_changes = 0;
+        n_stamp_in = 0;
+        for (l = 0; l < 3; l = l + 1) n_chg[l] = 0;
         wr(FEED + 0, 1);
         rd(FEED + 8, v); if (v[0] !== 1'b1 || v[1] !== 1'b0) fail("M3 feed not running after START");
         v = 0;
         while (!v[1]) rd(FEED + 8, v);
         repeat (3) @(negedge clk);
-        if (n_stamp_in != e_ours || n_book_changes != e_ours) begin
-            $display("  stamp_in %0d, book changes %0d, want %0d", n_stamp_in, n_book_changes, e_ours);
-            fail("M3 stamp_in is not one per book change of stock 3");
+        if (n_stamp_in != e_ours[0]) begin
+            $display("  stamp_in %0d, want %0d", n_stamp_in, e_ours[0]); fail("M3 stamp_in is not lane L's changes");
         end
-        rd(LANE + 32'h00, v);
-        if (v[15:8] !== e_bn || v[23:16] !== e_an || v[0] !== 1'b1) fail("M3 STATUS levels / changed bit");
-        rd(LANE + 32'h04, v); if (v !== e_bp[0]) fail("M3 BID");
-        rd(LANE + 32'h08, v); if (v !== e_ap[0]) fail("M3 ASK");
-        rd(LANE + 32'h0C, v); if (v !== {e_aq[0], e_bq[0]}) fail("M3 DEPTH");
-        rd(LANE + 32'h14, v); if (v !== e_lt) fail("M3 LAST");
-        rd(LANE + 32'h1C, v); if (v !== {e_ms[15:0], e_ov[15:0]}) fail("M3 CNT");
-        rd(LANE + 32'h10, v); if (v !== 0) fail("M3 IND not 0");
-        for (i = 0; i < DEPTH; i = i + 1) begin
-            wr(LANE + 32'h18, i);         rd(LANE + 32'h18, v);
-            if (v !== {e_bq[i], e_bp[i]}) fail("M3 bid level through LEVEL");
-            wr(LANE + 32'h18, 32'h100 | i); rd(LANE + 32'h18, v);
-            if (v !== {e_aq[i], e_ap[i]}) fail("M3 ask level through LEVEL");
+        rd(CLS + 8, v);
+        if (v !== e_total - e_ours[0] - e_ours[1] - e_ours[2]) begin
+            $display("  IGN %0d, want %0d", v, e_total - e_ours[0] - e_ours[1] - e_ours[2]); fail("M3 IGN");
+        end
+        for (l = 0; l < 3; l = l + 1) begin
+            if (n_chg[l] != e_ours[l]) begin
+                $display("  lane %0d: %0d book changes, want %0d", l, n_chg[l], e_ours[l]); fail("M3 book changes per lane");
+            end
+            rd(LANE(l) + 32'h00, v);
+            if (v[15:8] !== e_bn[l] || v[23:16] !== e_an[l] || v[0] !== 1'b1) fail("M3 STATUS levels / changed bit");
+            rd(LANE(l) + 32'h04, v); if (v !== e_bp[l*DEPTH]) fail("M3 BID");
+            rd(LANE(l) + 32'h08, v); if (v !== e_ap[l*DEPTH]) fail("M3 ASK");
+            rd(LANE(l) + 32'h0C, v); if (v !== {e_aq[l*DEPTH], e_bq[l*DEPTH]}) fail("M3 DEPTH");
+            rd(LANE(l) + 32'h14, v); if (v !== e_lt[l]) fail("M3 LAST");
+            rd(LANE(l) + 32'h1C, v); if (v !== {e_ms[l][15:0], e_ov[l][15:0]}) fail("M3 CNT");
+            rd(LANE(l) + 32'h10, v); if (v !== 0) fail("M3 IND not 0");
+            rd(LANE(l) + 32'h24, v); if (v !== last_chg[l]) fail("M3 TIN not the cycle of the last change");
+            for (i = 0; i < DEPTH; i = i + 1) begin
+                wr(LANE(l) + 32'h18, i);         rd(LANE(l) + 32'h18, v);
+                if (v !== {e_bq[l*DEPTH+i], e_bp[l*DEPTH+i]}) fail("M3 bid level through LEVEL");
+                wr(LANE(l) + 32'h18, 32'h100 | i); rd(LANE(l) + 32'h18, v);
+                if (v !== {e_aq[l*DEPTH+i], e_ap[l*DEPTH+i]}) fail("M3 ask level through LEVEL");
+            end
         end
 
-        // M4: STATUS bit0
-        rd(LANE + 32'h00, v); if (v[0] !== 1'b0) fail("M4 bit0 not cleared by the previous STATUS read");
-        @(negedge clk); pulse_updated_now;
-        @(negedge clk); en = 1; ren = 1; rd_strobe = 0; addr = LANE;      // a load cycle without the strobe
-        @(negedge clk); en = 0; ren = 0;
-        rd(LANE + 32'h00, v); if (v[0] !== 1'b1) fail("M4 bit0 not set, or cleared without rd_strobe");
-        rd(LANE + 32'h00, v); if (v[0] !== 1'b0) fail("M4 bit0 not cleared by the STATUS read");
-        // a change in the very cycle of the read: the read sees 0, the bit stays set
-        @(negedge clk); en = 1; ren = 1; rd_strobe = 1; addr = LANE;
-        #1 v = rdata;
-        pulse_updated_now;                      // the change lands on the read's own edge
-        @(negedge clk); en = 0; ren = 0; rd_strobe = 0;
-        if (v[0] !== 1'b0) fail("M4 the read in the change cycle should still see 0");
-        rd(LANE + 32'h00, v); if (v[0] !== 1'b1) fail("M4 a change in the read cycle was lost");
+        // each lane keeps its own LEVEL select: set all three, then read them back
+        wr(LANE(0) + 32'h18, 32'h001); wr(LANE(1) + 32'h18, 32'h105); wr(LANE(2) + 32'h18, 32'h102);
+        rd(LANE(0) + 32'h18, v); if (v !== {e_bq[0*DEPTH+1], e_bp[0*DEPTH+1]}) fail("M3 lane L's LEVEL changed by another lane");
+        rd(LANE(1) + 32'h18, v); if (v !== {e_aq[1*DEPTH+5], e_ap[1*DEPTH+5]}) fail("M3 lane M's LEVEL changed by another lane");
+        rd(LANE(2) + 32'h18, v); if (v !== {e_aq[2*DEPTH+2], e_ap[2*DEPTH+2]}) fail("M3 lane H's LEVEL");
 
-        // M5: START and CFG empty the book and clear bit0
-        @(negedge clk); pulse_updated_now;
+        // ---- M4: STATUS bit0 per lane ----
+        for (l = 0; l < 3; l = l + 1) begin
+            rd(LANE(l) + 32'h00, v); if (v[0] !== 1'b0) fail("M4 bit0 not cleared by the previous STATUS read");
+        end
+        for (l = 0; l < 3; l = l + 1) begin
+            @(negedge clk); pulse_updated_now(l);
+            for (i = 0; i < 3; i = i + 1)
+                if (i != l) begin
+                    rd(LANE(i) + 32'h00, v); if (v[0] !== 1'b0) fail("M4 another lane's change set this lane's bit");
+                end
+            @(negedge clk); en = 1; ren = 1; rd_strobe = 0; addr = LANE(l);    // a load cycle without the strobe
+            @(negedge clk); en = 0; ren = 0;
+            rd(LANE(l) + 32'h00, v); if (v[0] !== 1'b1) fail("M4 bit0 not set, or cleared without rd_strobe / by another lane");
+            rd(LANE(l) + 32'h00, v); if (v[0] !== 1'b0) fail("M4 bit0 not cleared by the STATUS read");
+            // a change in the very cycle of the read: the read sees 0, the bit stays set
+            @(negedge clk); en = 1; ren = 1; rd_strobe = 1; addr = LANE(l);
+            #1 v = rdata;
+            pulse_updated_now(l);
+            @(negedge clk); en = 0; ren = 0; rd_strobe = 0;
+            if (v[0] !== 1'b0) fail("M4 the read in the change cycle should still see 0");
+            rd(LANE(l) + 32'h00, v); if (v[0] !== 1'b1) fail("M4 a change in the read cycle was lost");
+        end
+
+        // ---- M5: START empties all books; CFG empties one ----
+        for (l = 0; l < 3; l = l + 1) begin @(negedge clk); pulse_updated_now(l); end
         wr(FEED + 4, 0);
-        wr(FEED + 0, 1);                       // COUNT 0: done at once, book emptied
-        rd(LANE + 32'h00, v); if (v !== 0) fail("M5 START did not empty the book / clear bit0");
+        wr(FEED + 0, 1);                       // COUNT 0: done at once, books emptied
+        for (l = 0; l < 3; l = l + 1) begin
+            rd(LANE(l) + 32'h00, v); if (v !== 0) fail("M5 START did not empty a book / clear bit0");
+        end
         rd(FEED + 8, v); if (v[1:0] !== 2'b10) fail("M5 COUNT 0 not done at once");
-        wr(FEED + 4, 300); wr(FEED + 0, 1);
+        wr(FEED + 4, 600); wr(FEED + 0, 1);
         v = 0;
         while (!v[1]) rd(FEED + 8, v);
-        rd(LANE + 32'h00, v); if (v[15:8] == 0) fail("M5 no book after a 300-message run");
-        wr(LANE + 32'h20, 4);
-        rd(LANE + 32'h00, v); if (v !== 0) fail("M5 CFG did not empty the book / clear bit0");
-        rd(LANE + 32'h04, v); if (v !== 0) fail("M5 BID not 0 after CFG");
+        wr(LANE(1) + 32'h20, 4);
+        rd(LANE(1) + 32'h00, v); if (v !== 0) fail("M5 CFG did not empty lane M's book / clear bit0");
+        rd(LANE(1) + 32'h04, v); if (v !== 0) fail("M5 BID not 0 after CFG");
+        rd(LANE(0) + 32'h00, v); if (v[15:8] == 0) fail("M5 CFG of lane M emptied lane L");
+        rd(LANE(2) + 32'h00, v); if (v[15:8] == 0 && v[23:16] == 0) fail("M5 CFG of lane M emptied lane H");
+
+        // ---- M6: class table registers ----
+        wr(CLS + 0, 32'h1234_5678); wr(CLS + 4, 32'h9ABC_DEF0);
+        wr(CLS + 8, 32'h5555_5555); wr(CLS + 12, 32'h7777_7777);
+        rd(CLS + 0, v); if (v !== 32'h1234_5678) fail("M6 CLS_LO read back");
+        rd(CLS + 4, v); if (v !== 32'h9ABC_DEF0) fail("M6 CLS_HI read back");
+        rd(CLS + 12, v); if (v !== 0) fail("M6 +C reads 0");
+        rd(CLS + 8, v); if (v == 32'h5555_5555) fail("M6 IGN can be written");
 
         $display("%0d errors", errors);
+        if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table");
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;
