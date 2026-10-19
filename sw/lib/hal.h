@@ -75,26 +75,63 @@ HAL_INLINE uint32_t cycles_hi(void) { return mmio_read(ADDR_CYCLE + CYCLE_HI_OFF
 /* restart the counter from 0 */
 HAL_INLINE void cycles_reset(void) { mmio_write(ADDR_CYCLE + CYCLE_LO_OFF, 0u); }
 
-/* time stamps: counter value when the book last changed for our stock (TIN), and
- * when a decision was last written to the lane's SIGNAL register (TOUT) */
+/* time stamps of lane L: counter value when its book last changed (TIN), and when
+ * a decision was last written to its SIGNAL register (TOUT). Every lane also has
+ * its own: lane_tin() / lane_tout() below. */
 HAL_INLINE uint32_t cycles_tin(void)  { return mmio_read(ADDR_CYCLE + CYCLE_TIN_OFF); }
 HAL_INLINE uint32_t cycles_tout(void) { return mmio_read(ADDR_CYCLE + CYCLE_TOUT_OFF); }
 
-/* ---- feed unit (Step 8/10): plays the feed memory into the order book ----
+/* ---- feed unit (Step 8/10): plays the feed memory into the lanes' order books ----
  * Always use these (word stores): a byte store would repeat the byte in all 4 lanes. */
 #define FEED_ST_RUNNING  1u
 #define FEED_ST_DONE     2u
 HAL_INLINE void feed_start(uint32_t count) {
     mmio_write(ADDR_FEED_CTRL + FEED_COUNT_OFF, count);
-    mmio_write(ADDR_FEED_CTRL + FEED_START_OFF, 1u);   /* also empties the book */
+    mmio_write(ADDR_FEED_CTRL + FEED_START_OFF, 1u);   /* also empties the three books */
 }
 HAL_INLINE void feed_stop(void) { mmio_write(ADDR_FEED_CTRL + FEED_START_OFF, 0u); }
 HAL_INLINE uint32_t feed_status(void) { return mmio_read(ADDR_FEED_CTRL + FEED_STATUS_OFF); }
 
-/* ---- order book of lane L (Step 9/10) ---- */
+/* ---- class table (Step 13): which lane each stock goes to ----
+ * After reset every stock is CLASS_IGNORE: set the table before starting the feed. */
+HAL_INLINE void class_assign(uint32_t symbol, uint32_t cls) {
+    uint32_t addr, shift, v;
+    addr  = ADDR_CLASSIFIER + ((symbol & 16u) ? CLS_HI_OFF : CLS_LO_OFF);
+    shift = 2u * (symbol & 15u);
+    v = mmio_read(addr);
+    v = (v & ~(3u << shift)) | ((cls & 3u) << shift);
+    mmio_write(addr, v);
+}
+/* messages dropped in this run because their stock is CLASS_IGNORE */
+HAL_INLINE uint32_t class_ignored(void) { return mmio_read(ADDR_CLASSIFIER + CLS_IGN_OFF); }
+
+/* ---- the three lanes (Step 13): lane 0 = L, 1 = M, 2 = H ----
+ * Each lane has an order book that follows one stock, and the same registers. */
+#define LANE_L           0u
+#define LANE_M           1u
+#define LANE_H           2u
 #define LANE_ST_CHANGED  1u                          /* reading STATUS clears it */
 #define LANE_SIGNAL_BUY  1u
 #define LANE_SIGNAL_SELL 2u
+#define LANE_ADDR(lane, off) (ADDR_LANE_L + 0x100u * (lane) + (off))
+HAL_INLINE void     lane_follow(uint32_t lane, uint32_t symbol) { mmio_write(LANE_ADDR(lane, LANE_CFG_OFF), symbol); }
+HAL_INLINE uint32_t lane_status(uint32_t lane)   { return mmio_read(LANE_ADDR(lane, LANE_STATUS_OFF)); }
+HAL_INLINE uint32_t lane_bid(uint32_t lane)      { return mmio_read(LANE_ADDR(lane, LANE_BID_OFF)); }
+HAL_INLINE uint32_t lane_ask(uint32_t lane)      { return mmio_read(LANE_ADDR(lane, LANE_ASK_OFF)); }
+HAL_INLINE uint32_t lane_depth(uint32_t lane)    { return mmio_read(LANE_ADDR(lane, LANE_DEPTH_OFF)); }
+HAL_INLINE uint32_t lane_last(uint32_t lane)     { return mmio_read(LANE_ADDR(lane, LANE_LAST_OFF)); }
+HAL_INLINE uint32_t lane_counters(uint32_t lane) { return mmio_read(LANE_ADDR(lane, LANE_CNT_OFF)); }
+/* one level: side 0 bid / 1 ask; returns [15:0] price, [31:16] qty (0 if the level is empty) */
+HAL_INLINE uint32_t lane_level(uint32_t lane, uint32_t side, uint32_t level) {
+    mmio_write(LANE_ADDR(lane, LANE_LEVEL_OFF), (side << 8) | level);
+    return mmio_read(LANE_ADDR(lane, LANE_LEVEL_OFF));
+}
+HAL_INLINE void     lane_signal(uint32_t lane, uint32_t decision) { mmio_write(LANE_ADDR(lane, LANE_SIGNAL_OFF), decision); }
+/* the lane's own time stamps: counter value when its book last changed / its last decision */
+HAL_INLINE uint32_t lane_tin(uint32_t lane)  { return mmio_read(LANE_ADDR(lane, LANE_TIN_OFF)); }
+HAL_INLINE uint32_t lane_tout(uint32_t lane) { return mmio_read(LANE_ADDR(lane, LANE_TOUT_OFF)); }
+
+/* ---- lane L under its Phase 0 names (Steps 9/10) ---- */
 HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
 HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
 HAL_INLINE uint32_t book_bid(void)      { return mmio_read(ADDR_LANE_L + LANE_BID_OFF); }
