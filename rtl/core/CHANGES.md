@@ -209,6 +209,21 @@ two things used the ALU's output, and that output mux also carries the multiplie
 The values are the same as before, so nothing changes in what a program does or how many
 cycles it takes; only the hardware paths are shorter. Cost: one adder and three comparators.
 
+## Step 14: waiting for the shared RAM
+
+Three cores share one small RAM (`rtl/mem/shared_ram.v`) through an arbiter. When two cores
+want it in the same cycle, the arbiter tells the loser to wait with `ext_freeze`. Two small
+changes make that work for loads too:
+
+| What | Before | Now |
+|---|---|---|
+| MMIO load data captured | in the first stall cycle, even while `ext_freeze` was 1 | only in a cycle without `ext_freeze`: a load that has to wait takes the data when it gets its turn |
+| `mmio_rd_strobe` | = `mmio_stall` | = `mmio_stall && !ext_freeze` (still exactly once per load) |
+| new output `mmio_req` | - | the MEM-stage MMIO access wants to happen now: a load not taken yet, or a store not held by a divide |
+
+Every waiting cycle adds exactly one cycle. With `ext_freeze` at 0 (one core, Phase 0 programs)
+nothing changes: same results, same cycle counts.
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
 - 50 MHz timing: see `docs/TIMING_LOG.md`. The path left with the multiplier in it is
