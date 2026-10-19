@@ -56,7 +56,7 @@
 `define FEED_START_OFF     8'h00   // W: bit0 1 = start from message 0, 0 = stop
 `define FEED_COUNT_OFF     8'h04   // RW: number of messages to play (max 1024)
 `define FEED_STATUS_OFF    8'h08   // R: bit0 running, bit1 done, [15:8] reserved-type msgs dropped, [31:16] bad checksums
-// classifier: which lane each stock goes to (Step 12; on the bus from Step 13)
+// classifier: which lane each stock goes to (on the bus since Step 13)
 `define CLS_LO_OFF         8'h00   // RW: classes of symbols 0-15, 2 bits each (symbol s at [2s+1:2s])
 `define CLS_HI_OFF         8'h04   // RW: classes of symbols 16-31 (symbol s at [2(s-16)+1:2(s-16)])
 `define CLS_IGN_OFF        8'h08   // R: messages dropped because their stock's class is "ignore"
@@ -67,7 +67,7 @@
 // system
 `define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
 `define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
-// lane (same layout for L, M, H; Phase 0 has lane L only: the order book of one stock)
+// lane (same layout for L, M, H; all three exist since Step 13)
 `define LANE_STATUS_OFF    8'h00   // R: bit0 book changed since the last STATUS read (reading clears it),
                                    //    [15:8] bid levels in use, [23:16] ask levels in use
 `define LANE_BID_OFF       8'h04   // R: best bid price (0 if no bids)
@@ -78,6 +78,8 @@
 `define LANE_LEVEL_OFF     8'h18   // W: [8] side (0 bid, 1 ask), [4:0] level; R: [15:0] price, [31:16] qty of it
 `define LANE_CNT_OFF       8'h1C   // R: [15:0] overflow (full book), [31:16] missing price (cancel/trade not found)
 `define LANE_CFG_OFF       8'h20   // RW: [4:0] the stock (symbol) this lane follows
+`define LANE_TIN_OFF       8'h24   // R: cycle counter [31:0] when this lane's book last changed
+`define LANE_TOUT_OFF      8'h28   // R: cycle counter [31:0] when this lane's last decision was written
 `define LANE_RISK_OFF      8'h30   // RW: risk limits (Phase 2)
 `define LANE_SIGNAL_OFF    8'h3C   // W: decision 1 buy, 2 sell (others ignored), stamps TOUT; R: last decision
 
