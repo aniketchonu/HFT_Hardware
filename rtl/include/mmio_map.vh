@@ -5,6 +5,7 @@
 //   0x0001_0000  D-BRAM  (data, rodata, stack, 16 KB shared)
 //   0xF000_0xxx  devices (MMIO). addr[31:28]==F selects MMIO.
 //                addr[11:8] = group: 0 global, 1 lane L, 2 lane M, 3 lane H, F perf
+//                addr[15:12] = 1: the shared RAM (0xF000_1000, 1 KB, Step 14)
 //                addr[7:4]  = device inside the global group
 //                addr[3:0]  = register (word aligned: 0,4,8,C)
 //
@@ -35,6 +36,10 @@
 `define ADDR_CLASSIFIER    32'hF000_0060
 `define ADDR_FEED_CTRL     32'hF000_0070
 `define ADDR_SYS           32'hF000_00F0
+
+// ---- shared RAM (Step 14): 1 KB the three cores share, through the arbiter ----
+`define ADDR_SHARED        32'hF000_1000   // word accesses only (lw / sw)
+`define MEM_SHARED_BYTES   1024
 
 // ---- lane bases ----
 `define ADDR_LANE_L        32'hF000_0100
