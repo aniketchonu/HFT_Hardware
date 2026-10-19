@@ -55,6 +55,22 @@ class SimError(Exception):
     pass
 
 
+def is_div(ins):
+    """DIV / DIVU / REM / REMU"""
+    return (ins & 0x7F) == 0x33 and (ins >> 25) == 1 and ((ins >> 12) & 7) >= 4
+
+
+def is_shared(addr):
+    """the shared RAM (Step 14): 0xF000_1000, MEM_SHARED_BYTES long"""
+    return 0 <= addr - H.ADDR_SHARED < H.MEM_SHARED_BYTES
+
+
+def shared_index(addr):
+    if addr % 4:
+        raise SimError(f"shared RAM: word accesses only (address 0x{addr:08X})")
+    return (addr - H.ADDR_SHARED) // 4
+
+
 def sx(value, bits):
     """sign-extend the low `bits` of value to a Python int"""
     value &= (1 << bits) - 1
@@ -146,6 +162,8 @@ class ISS:
         self.restarts = []             # edges where the program restarted the counter
         self.t_out = 0                 # TOUT register (a decision was written to SIGNAL)
         self.market = None             # optional market_model.Market: feed unit + order book (Step 10)
+        self.shared = None             # optional list of words: the shared RAM (Step 14, model/multi_iss.py)
+        self.extra_cycles = 0          # cycles this core waited for the shared RAM (set by multi_iss.py)
 
     def attach_market(self, feed_words):
         """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed"""
@@ -175,6 +193,8 @@ class ISS:
 
     def load(self, addr, size, signed):
         if (addr >> 28) == H.MMIO_PREFIX:
+            if is_shared(addr) and size != 4:
+                raise SimError(f"shared RAM: word accesses only (lw), pc=0x{self.pc:08X}")
             self.result.mmio_reads += 1
             return self._mmio_read(addr)
         off = self._dmem_index(addr, size)
@@ -183,6 +203,8 @@ class ISS:
 
     def store(self, addr, value, size):
         if (addr >> 28) == H.MMIO_PREFIX:
+            if is_shared(addr) and size != 4:
+                raise SimError(f"shared RAM: word accesses only (sw), pc=0x{self.pc:08X}")
             return self._mmio_write(addr, value, size)
         off = self._dmem_index(addr, size)
         self.dmem[off:off + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
@@ -202,6 +224,8 @@ class ISS:
             return self.cycle_hi
         if addr == H.ADDR_SYS + H.SYS_ID_OFF:
             return H.SYS_ID_VALUE
+        if is_shared(addr):
+            return self.shared[shared_index(addr)] if self.shared is not None else 0
         if self.market is not None:
             s = self.model_cycles() + MARKET_LOAD_EDGE
             if market_owns(addr):
@@ -218,10 +242,13 @@ class ISS:
         if addr == H.ADDR_UART + H.UART_TX_OFF:
             self.result.uart += chr(value & 0xFF)
         elif addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:          # any write restarts the counter
-            self.cycle_base = self.model_cycles() + CYCLE_CLEAR_OFFSET
+            self.cycle_base = self.model_cycles() + CYCLE_CLEAR_OFFSET + self.store_delay()
             self.restarts.append(self.cycle_base)
+        elif is_shared(addr):
+            if self.shared is not None:
+                self.shared[shared_index(addr)] = value
         elif self.market is not None and market_owns(addr):
-            t = self.model_cycles() + MARKET_STORE_EDGE
+            t = self.model_cycles() + MARKET_STORE_EDGE + self.store_delay()
             if self.market.write(addr, value, t, self.counter_base) == "stamp_out":
                 self.t_out = (t - 1) - self.counter_base(t - 1)
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
@@ -231,7 +258,15 @@ class ISS:
     def model_cycles(self):
         """core cycles used by the instructions finished so far (timing model, no fill)"""
         r = self.result
-        return r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + DIV_PENALTY * r.divs
+        return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + DIV_PENALTY * r.divs
+                + self.extra_cycles)
+
+    def store_delay(self):
+        """cycles a store at self.pc waits in MEM before it happens: the instruction behind
+        it (pc + 4; a store never jumps) is in EX at the same time, and if that is a
+        divide, the whole pipeline - the store too - waits for the divide (33 cycles)"""
+        nxt = self.pc // 4 + 1
+        return DIV_PENALTY if nxt < len(self.imem) and is_div(self.imem[nxt]) else 0
 
     # ---------- execution ----------
     def wr(self, rd, v):
