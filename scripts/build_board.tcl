@@ -56,6 +56,7 @@ set src [glob [file join $root rtl core *.v]]
 foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
            rtl/periph/sync_fifo.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
            rtl/feed/feed_bram.v rtl/feed/msg_parser.v rtl/feed/feed_unit.v
+           rtl/feed/classifier.v rtl/feed/dispatcher.v rtl/feed/market_lanes.v
            rtl/orderbook/book_side.v rtl/orderbook/order_book.v rtl/top/hft_soc.v rtl/top/top_board.v} {
     lappend src [file join $root $f]
 }
