@@ -141,7 +141,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_market_lanes]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_market_lanes]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_market_lanes]
 
-# market_regs: feed + book on the MMIO bus: address decode, CFG/LEVEL/SIGNAL, whole run vs Python, STATUS bit0 set/clear rules
+# market_regs: feed, class table, 3 lanes on the MMIO bus: decode, CFG/LEVEL/SIGNAL/TOUT per lane, whole run vs Python, STATUS bit0, START/CFG
 create_fileset -simset sim_market_regs
 add_files -fileset sim_market_regs [file join $root tb/mmio/tb_market_regs.v]
 set_property include_dirs $inc [get_filesets sim_market_regs]
@@ -195,7 +195,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_bench]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_bench]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=bench" -objects [get_filesets sim_core_bench]
 
-# soc: full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, benchmarks, exit code vs ISS
+# soc: full system vs ISS: UART pin output, RX echo, counter, benchmarks, market_probe (all D-BRAM), book_demo, lanes_check
 create_fileset -simset sim_soc
 add_files -fileset sim_soc [file join $root tb/top/tb_soc.v]
 set_property include_dirs $inc [get_filesets sim_soc]
