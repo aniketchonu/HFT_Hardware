@@ -27,9 +27,10 @@
 // like real software), cycle_read (cycle counter values, exit code = a measured
 // cycle difference), smoke (the C program, ~400 characters of output),
 // board_check (the program that goes on the board: timings + echo),
-// benchmarks (the 5 C benchmarks and the C library, Step 7), market_probe (feed unit
-// and order book registers read at exact moments, Step 10), book_demo (C program
-// that plays the feed and prints the book, Step 10).
+// benchmarks (the 5 C benchmarks and the C library, Step 7), market_probe (feed,
+// class table and lane registers read at exact moments, Steps 10 and 13; all of
+// D-BRAM compared), book_demo (C program that plays the feed and prints the book,
+// Step 10), lanes_check (one core watching the three lanes, Step 13).
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
@@ -126,7 +127,7 @@ module tb_soc;
             efd = $fopen(fname, "r");
             for (i = 0; i < 1024; i = i + 1) feed_buf[i] = 64'h0;
             if (efd != 0) begin $fclose(efd); $readmemh(fname, feed_buf); end
-            for (i = 0; i < 1024; i = i + 1) dut.u_market.u_feed.u_mem.mem[i] = feed_buf[i];
+            for (i = 0; i < 1024; i = i + 1) dut.u_market.u_lanes.u_feed.u_mem.mem[i] = feed_buf[i];
             $sformat(fname, "%0s/core/%0s/check_dmem", vec_dir, prog);
             efd = $fopen(fname, "r");
             dm_check = (efd != 0);
