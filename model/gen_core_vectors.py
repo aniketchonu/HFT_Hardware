@@ -375,7 +375,8 @@ def d_div():
 def d_cycle_read():
     """reads of the cycle counter: back to back, around plain instructions, a taken
     branch and a divide, HI latch, and a restart (write to LO). The ISS answers counter
-    reads with the timing model, so every value must match the core exactly."""
+    reads with the timing model, so every value must match the core exactly. Also a
+    restart (store) with a divide right behind it."""
     p = prologue()
     p += [load("lw", 1, MMIO, LO_OFF), load("lw", 2, MMIO, LO_OFF)]                  # back to back
     p += [i_op("addi", 9, 9, 1)] * 5 + [load("lw", 3, MMIO, LO_OFF)]                  # 5 plain instructions
@@ -383,6 +384,9 @@ def d_cycle_read():
     p += [r_op("div", 11, 10, 10), load("lw", 4, MMIO, LO_OFF), load("lw", 5, MMIO, HI_OFF)]   # divide, HI
     p += [store("sw", 0, MMIO, LO_OFF), load("lw", 6, MMIO, LO_OFF)]                  # restart, read
     p += [NOP, NOP, NOP, load("lw", 7, MMIO, LO_OFF)]
+    # a restart with a divide right behind it: the store waits in MEM for the divide
+    # (Step 14), so the counter restarts 33 cycles later
+    p += [store("sw", 0, MMIO, LO_OFF), r_op("div", 17, 10, 10), load("lw", 8, MMIO, LO_OFF)]
     p += [r_op("sub", 12, 2, 1), r_op("sub", 13, 3, 2), r_op("sub", 14, 4, 3), r_op("sub", 15, 7, 6)]
     p += [i_op("slli", 16, 6, 16), r_op("or", 16, 16, 14)]       # exit code = (x6 << 16) | x14
     return p + epilogue(16), []
@@ -563,6 +567,14 @@ def market_probe():
     rd(CLS_OFF + H.CLS_IGN_OFF)
     rd(CLS_OFF + 0xC)                                 # nothing there: 0
     rd(TIN_OFF)
+    # a decision with a divide right behind it (Step 14): the store waits for the divide,
+    # so TOUT is stamped 33 cycles later
+    p.extend(li(6, 1) + li(8, 3))
+    p += [store("sw", 6, MMIO, HLANE + H.LANE_SIGNAL_OFF), r_op("div", 7, 8, 6)]
+    rd(HLANE + H.LANE_TOUT_OFF)
+    p += [store("sw", 6, MMIO, LANE_OFF + H.LANE_SIGNAL_OFF), r_op("rem", 7, 8, 6), NOP]
+    rd(TOUT_OFF)
+    rd(LO_OFF)
     return p + epilogue(20), []
 
 
