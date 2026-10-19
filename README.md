@@ -11,7 +11,7 @@ The whole design and the plan: [`docs/DESIGN.md`](docs/DESIGN.md). What's built 
 ```
 rtl/include/   message format + address map (the only place they're defined)
 rtl/core/      the processor (5-stage RV32IM pipeline); see rtl/core/CHANGES.md
-rtl/mem/       instruction and data memory (block RAM)
+rtl/mem/       instruction and data memory (block RAM), shared RAM + 3-way arbiter
 rtl/periph/    UART
 rtl/feed/      feed memory, message parser, feed unit, classifier, dispatcher, market_lanes (the 3 lanes)
 rtl/orderbook/ order book
@@ -118,7 +118,7 @@ Phase 1 (three lanes, each with its own queue, order book and core):
 
 - [x] Step 12: the feed splits into three lanes: a class table sends each stock to lane L, M or H (or ignores it), each lane has a queue of 8 messages and its own order book; a full queue makes the feed wait, nothing is lost (`rtl/feed/market_lanes.v`)
 - [x] Step 13: the class table and all three lanes on the core's bus (each lane: its book's registers, its own time stamps); `lanes_check`: one core watching three lanes, all three books checked against Python
-- [ ] Step 14: memory for three cores, 3-way arbiter
+- [x] Step 14: memory for three cores (each its own program and data memory) and a 1 KB shared RAM behind a 3-way arbiter; three real cores checked against a lockstep model, to the exact cycle
 - [ ] Step 15: three cores, mailbox, output merger
 - [ ] Step 16: three-lane trading demo
 - [ ] Step 17: on the board
