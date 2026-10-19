@@ -4,8 +4,9 @@
  * The whole Phase 0 path on one chip:
  *   feed memory -> parser -> order book (hardware)  -> this program (core)
  *
- * 1. Follow one stock (DEMO_SYM) and start the feed: 1024 market messages, played
- *    by the hardware at one message per clock cycle.
+ * 1. Send one stock (DEMO_SYM) to lane L (class table, Step 13), follow it, and
+ *    start the feed: 1024 market messages, played by the hardware at one message
+ *    per clock cycle.
  * 2. While the feed runs, react to the book: every time the book has changed
  *    (lane STATUS bit0), read best bid and best ask, and decide: the middle price
  *    went up -> BUY, down -> SELL (a toy strategy, just to have a decision). The
@@ -41,6 +42,7 @@ int main(void) {
     uint32_t decisions, buys, sells, changes;
 
     printf("\nHFT book demo: stock %u, %u messages from the feed memory\n", DEMO_SYM, DEMO_COUNT);
+    class_assign(DEMO_SYM, LANE_L);              /* our stock goes to lane L (the rest: ignored) */
     book_follow(DEMO_SYM);
     feed_start(DEMO_COUNT);
 
