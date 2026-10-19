@@ -59,15 +59,19 @@
 // system
 `define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
 `define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
-// lane (same layout for L, M, H)
-`define LANE_STATUS_OFF    8'h00   // R: bit0 new data since last read
-`define LANE_BID_OFF       8'h04   // R: best bid price
-`define LANE_ASK_OFF       8'h08   // R: best ask price
+// lane (same layout for L, M, H; Phase 0 has lane L only: the order book of one stock)
+`define LANE_STATUS_OFF    8'h00   // R: bit0 book changed since the last STATUS read (reading clears it),
+                                   //    [15:8] bid levels in use, [23:16] ask levels in use
+`define LANE_BID_OFF       8'h04   // R: best bid price (0 if no bids)
+`define LANE_ASK_OFF       8'h08   // R: best ask price (0 if no asks)
 `define LANE_DEPTH_OFF     8'h0C   // R: [15:0] best bid qty, [31:16] best ask qty
-`define LANE_IND_OFF       8'h10   // R: indicator (EMA / slope / jump info)
-`define LANE_CFG_OFF       8'h20   // RW: lane parameters
-`define LANE_RISK_OFF      8'h30   // RW: risk limits
-`define LANE_SIGNAL_OFF    8'h3C   // RW: decision 0 none, 1 buy, 2 sell
+`define LANE_IND_OFF       8'h10   // R: indicator (EMA / slope / jump info; Phase 2, reads 0 now)
+`define LANE_LAST_OFF      8'h14   // R: price of the last trade of this lane's stock
+`define LANE_LEVEL_OFF     8'h18   // W: [8] side (0 bid, 1 ask), [4:0] level; R: [15:0] price, [31:16] qty of it
+`define LANE_CNT_OFF       8'h1C   // R: [15:0] overflow (full book), [31:16] missing price (cancel/trade not found)
+`define LANE_CFG_OFF       8'h20   // RW: [4:0] the stock (symbol) this lane follows
+`define LANE_RISK_OFF      8'h30   // RW: risk limits (Phase 2)
+`define LANE_SIGNAL_OFF    8'h3C   // W: decision 1 buy, 2 sell (others ignored), stamps TOUT; R: last decision
 
 `define SYS_ID_VALUE       32'h4846_5433
 

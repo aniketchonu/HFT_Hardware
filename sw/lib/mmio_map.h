@@ -39,6 +39,9 @@
 #define LANE_ASK_OFF         0x8u
 #define LANE_DEPTH_OFF       0xCu
 #define LANE_IND_OFF         0x10u
+#define LANE_LAST_OFF        0x14u
+#define LANE_LEVEL_OFF       0x18u
+#define LANE_CNT_OFF         0x1Cu
 #define LANE_CFG_OFF         0x20u
 #define LANE_RISK_OFF        0x30u
 #define LANE_SIGNAL_OFF      0x3Cu

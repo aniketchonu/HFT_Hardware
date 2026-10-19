@@ -18,7 +18,7 @@
 //   0xF000_00F0 SYS      +0 EXIT (W)   exit code; pulses exit_valid (simulation stops on it)
 //                        +0 EXIT (R)   last exit code
 //                        +4 ID (R)     0x48465433 ("HFT3")
-//   anything else        reads 0, writes are ignored (feed, mailbox, lanes come later)
+//   anything else        reads 0, writes are ignored (feed and lane L: rtl/mmio/market_regs.v)
 //
 // Bus timing (matches RISCV_CPU):
 //   writes : wen is high for exactly one cycle per store (the core blocks it while frozen)

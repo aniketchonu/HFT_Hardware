@@ -1,5 +1,5 @@
 // ============================================================================
-// top_board.v - hft_soc on the Nexys A7-100T board (HFT Step 6b)
+// top_board.v - hft_soc on the Nexys A7-100T board (HFT Step 6b, feed in Step 10)
 //
 //   CLK100MHZ --MMCM--> 50 MHz clk ---> hft_soc (core + memories + devices)
 //   CPU_RESETN (red button) + MMCM locked --2 flip-flops--> rst_n
@@ -22,9 +22,10 @@
 // MMCM model, so a flip-flop divides by 2 and 'locked' comes after 16 cycles.
 // The board build (scripts/build_board.tcl) defines BOARD_BUILD.
 //
-// Program: the memory images come from IMEM_INIT / DMEM_INIT. For the board
-// build they're set in build/board/<program>/board_paths.vh, which the build
-// script writes (absolute paths, so Vivado finds them from any folder).
+// Program: the memory images come from IMEM_INIT / DMEM_INIT, the market feed
+// from FEED_INIT. For the board build they're set in build/board/<program>/
+// board_paths.vh, which the build script writes (absolute paths, so Vivado finds
+// them from any folder).
 //
 // Test: tb/top/tb_top_board.v
 // ============================================================================
@@ -39,10 +40,14 @@
 `ifndef BOARD_DMEM_INIT
 `define BOARD_DMEM_INIT ""
 `endif
+`ifndef BOARD_FEED_INIT
+`define BOARD_FEED_INIT ""
+`endif
 
 module top_board #(
     parameter IMEM_INIT    = `BOARD_IMEM_INIT,
     parameter DMEM_INIT    = `BOARD_DMEM_INIT,
+    parameter FEED_INIT    = `BOARD_FEED_INIT,
     parameter CLKS_PER_BIT = 434                // 50 MHz / 115200 baud
 ) (
     input  wire        CLK100MHZ,
@@ -93,7 +98,8 @@ module top_board #(
     wire [31:0] exit_code, pc;
     wire [63:0] cycle_count;
 
-    hft_soc #(.IMEM_INIT(IMEM_INIT), .DMEM_INIT(DMEM_INIT), .CLKS_PER_BIT(CLKS_PER_BIT)) u_soc (
+    hft_soc #(.IMEM_INIT(IMEM_INIT), .DMEM_INIT(DMEM_INIT), .FEED_INIT(FEED_INIT),
+              .CLKS_PER_BIT(CLKS_PER_BIT)) u_soc (
         .clk(clk), .rst_n(rst_n),
         .uart_txd(UART_RXD_OUT), .uart_rxd(UART_TXD_IN),
         .ext_freeze(1'b0), .stamp_in(1'b0), .stamp_out(1'b0),

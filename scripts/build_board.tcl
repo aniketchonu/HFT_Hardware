@@ -17,7 +17,8 @@
 #
 # Checks in the summary:
 #   timing     WNS (worst setup slack) must be >= 0 at 50 MHz, and WHS >= 0
-#   memories   8 x RAMB36 expected (I-BRAM 4 + D-BRAM 4); if they came out as
+#   memories   10 x RAMB36 expected (I-BRAM 4 + D-BRAM 4 + feed memory 2; the feed
+#              may also come out as 4 x RAMB18); if they came out as
 #              LUTs, the memory code doesn't match Vivado's BRAM templates
 #   DSPs       the 32 x 32 multiplier
 #   latches    must be 0
@@ -44,12 +45,18 @@ set fh [open [file join $out board_paths.vh] w]
 puts $fh "// written by scripts/build_board.tcl for program $prog"
 puts $fh "`define BOARD_IMEM_INIT \"[file join $vec imem.hex]\""
 puts $fh "`define BOARD_DMEM_INIT \"[file join $vec dmem.hex]\""
+# the market feed (Step 10): the program's own feed.hex, else the demo feed
+set feed [file join $vec feed.hex]
+if {![file exists $feed]} { set feed [file join $root tb vectors feed feed.hex] }
+puts $fh "`define BOARD_FEED_INIT \"$feed\""
 close $fh
 
 # ---------------- sources ----------------
 set src [glob [file join $root rtl core *.v]]
 foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
-           rtl/periph/sync_fifo.v rtl/mmio/mmio_devices.v rtl/top/hft_soc.v rtl/top/top_board.v} {
+           rtl/periph/sync_fifo.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
+           rtl/feed/feed_bram.v rtl/feed/msg_parser.v rtl/feed/feed_unit.v
+           rtl/orderbook/book_side.v rtl/orderbook/order_book.v rtl/top/hft_soc.v rtl/top/top_board.v} {
     lappend src [file join $root $f]
 }
 read_verilog $src
@@ -90,8 +97,12 @@ if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must 
 if {$whs >= 0} { lappend lines "hold    OK     WHS = $whs ns" } else {
     lappend lines "hold    FAIL   WHS = $whs ns"; set ok 0 }
 lappend lines "worst path     $from -> $to"
-if {$n_ramb36 == 8 && $n_ramb18 == 0} { lappend lines "BRAM    OK     $n_ramb36 x RAMB36 (I-BRAM 4 + D-BRAM 4)" } else {
-    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected 8 x RAMB36)" }
+# I-BRAM 4 + D-BRAM 4 x RAMB36, and the feed memory in block RAM too: up to 2 x RAMB36
+# or 4 x RAMB18 (fewer if bits that are 0 in every message of the feed get trimmed)
+set bram_kbit [expr {36 * $n_ramb36 + 18 * $n_ramb18}]
+if {$n_ramb36 >= 8 && $bram_kbit > 8 * 36 && $bram_kbit <= 10 * 36} {
+    lappend lines "BRAM    OK     $n_ramb36 x RAMB36 + $n_ramb18 x RAMB18 (I-BRAM, D-BRAM, feed memory)" } else {
+    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected 10 x RAMB36: I-BRAM 4, D-BRAM 4, feed 2)" }
 if {$n_latch == 0} { lappend lines "latches OK     0" } else {
     lappend lines "latches FAIL   $n_latch latch cells (see utilization.rpt)"; set ok 0 }
 lappend lines "DSP48          $n_dsp"
