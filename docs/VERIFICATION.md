@@ -34,6 +34,7 @@ The golden model says what the answer should be. Hardware is compared against it
 - `feed_model.py`: what the feed unit must hand to the order book, in order, and its drop counters (Step 8)
 - `book_model.py`: the order book after every message: levels, counts, counters, last trade (Step 9)
 - `market_model.py`: the feed unit + book as the core sees them through MMIO, to the clock cycle; the ISS uses it (Step 10)
+- `lanes_model.py`: the feed split into three lanes (class table, queues, three books), clock edge by clock edge, also when lanes are held and queues fill up (Step 12)
 - coming: lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -82,6 +83,10 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing: when a message shows in the book, when done and the drop counts show, STATUS bit0 set/clear (including a change on the read's edge), TIN with a counter restart, stop, restart, CFG, LEVEL, SIGNAL, COUNT 0 |
 | `py_book_demo_ref` | `model/book_demo_ref.py --check` | book_demo's expected book (`book_exp.h`) is up to date with the demo feed and the Python models |
 | `market_regs` | `tb/mmio/tb_market_regs.v` | Feed + book through the MMIO bus: address decode (only the feed and lane L addresses are ours), CFG / LEVEL / SIGNAL (1/2 kept and stamped once, others ignored), a whole run for stock 3 with every register and every level equal to Python, `stamp_in` once per book change, STATUS bit0 rules (only a strobed read clears it, a change on the read's edge wins), START and CFG empty the book |
+| `py_lanes_model` | `model/tests/test_lanes_model.py` | The three-lane model on hand-worked feeds: lane and edge of every message (START + 4 + i), dropped words leave gaps, a full queue makes the feed wait and nothing is lost, a held lane doesn't stop the others until its queue is full, ignored stocks never wait, table bit layout |
+| `classifier` | `tb/feed/tb_classifier.v` | Class table: reset = all ignore, each symbol set alone to L / M / H, 2,000 random writes with read-back and all 32 lookups after each, a write to one word leaves the other alone, reset |
+| `dispatcher` | `tb/feed/tb_dispatcher.v` | Every cycle against a model: each class goes to exactly its queue, waits while that queue is full (the others don't matter), ignore never waits, push data, flush (nothing counted) and clear, 30,000 random cycles, counters stop at 65535 |
+| `market_lanes` | `tb/feed/tb_market_lanes.v` | Feed -> classifier -> dispatcher -> 3 queues -> 3 books against `lanes_model.py`: 7 runs (different tables, stocks, COUNT, hold patterns that fill the queues), every book after every message on the model's edge and in the model's lane, `updated` per lane, done edge, counters, edges the feed waited; STATUS waits for the queues; START / stop empty full queues |
 | `div_unit` | `tb/core/tb_div_unit.v` | Divider alone, against a reference written from the RISC-V spec table: every corner case (x/0, INT_MIN/-1, signs) for all 4 ops, exactly 33 cycles from start to done on every divide, result held until ack, 30,000 random divides |
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
@@ -297,6 +302,25 @@ Mutation check (Step 10), each one fails at least one test:
 | model: done visible one cycle early / messages one cycle late / TIN one cycle off | soc (market_probe) |
 | model: load or store edge off by one cycle | soc (market_probe) |
 | feed_gen puts broken checksums on cancels/trades too | py_feed_gen |
+
+Mutation check (Step 12), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| ignored stocks wait instead of being dropped | dispatcher, market_lanes |
+| lane M's messages go to lane H's queue | dispatcher, market_lanes |
+| messages counted on a flush edge | dispatcher |
+| a full queue can't take a message on the edge it gives one up | market_lanes |
+| done while a queue still holds messages | market_lanes |
+| START doesn't empty the queues | market_lanes |
+| hold ignored | market_lanes |
+| START doesn't clear the counters | market_lanes |
+| class table words swapped on write | classifier, market_lanes |
+| class table resets to all L | classifier, market_lanes |
+| the 2 class bits swapped | classifier, market_lanes |
+| model: a full queue can't take a message on the edge it gives one up | market_lanes |
+| model: queues hold 9 | py_lanes_model, market_lanes |
+| model: books one edge early | py_lanes_model, market_lanes |
 
 ## Adding a test
 

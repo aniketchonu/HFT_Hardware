@@ -105,10 +105,18 @@ Why lane H gets a shorter pipeline: its code is short and full of branches, and 
 Lanes L and M run mostly straight-line maths, where that saving is small. We'll back
 this up with measured cycle counts and clock speeds.
 
-Shared between the lanes: a 3-way arbiter for the shared data memory (fixed priority
+Each core has its own program memory and its own data memory, so its normal loads and
+stores never wait for another core and its timing stays a formula. Shared between the
+lanes: a small shared memory for passing data, behind a 3-way arbiter (fixed priority
 H, then L, then M; the core that loses waits exactly 1 cycle), a mailbox between the
 cores with a "kill" broadcast, cycle counters per lane, and one output merger that
-sends the decisions out over the UART.
+sends what the cores print over the UART, whole lines at a time, each tagged with its
+lane.
+
+In Phase 1 each lane follows one stock: the class table may send several stocks to a
+lane, but its order book keeps the one it was told to follow. When a lane's queue is
+full, the feed waits rather than drop a message, because a lost cancel or trade would
+leave that lane's book wrong.
 
 ### The processor
 
@@ -143,7 +151,7 @@ finished phase.
 If time gets short we drop, in this order: the live UART feed, the radix-4 divider,
 interrupts (core H then polls instead).
 
-Phase 0 is split into Steps 0-11. The README shows which ones are done.
+Phase 0 is split into Steps 0-11 and Phase 1 into Steps 12-17. The README shows which ones are done.
 
 ## Decisions and why
 

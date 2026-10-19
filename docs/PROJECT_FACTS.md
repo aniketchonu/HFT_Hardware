@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 11 done. **Phase 0 is complete**: book_demo and benchmarks run on the board, output identical to the model (2 runs each); full system meets 50 MHz (WNS +0.364 ns). 31 tests pass. Phase 1 not started.
+Last updated: Step 12 done (Phase 1 started): the feed splits into three lanes (classifier, dispatcher, 3 queues, 3 order books), not on the core's bus yet. 35 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
 
 ---
 
@@ -47,8 +47,10 @@ The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 0
 | Divider | **none** (shifts instead) | **radix-4, ~17 cycles** | standard radix-2, ~34 cycles |
 | Multiplier | MUL kept (1 cycle, DSP) | MUL kept | MUL kept |
 
-Shared: 3-way arbiter (fixed priority **H > L > M**, losing core freezes 1 cycle), shared D-BRAM,
-mailbox with KILL broadcast, cycle + per-lane latency counters, output merger → UART TX, LEDs per lane.
+Shared: 3-way arbiter (fixed priority **H > L > M**, losing core freezes 1 cycle) in front of a small
+**shared RAM**, mailbox with KILL broadcast, cycle + per-lane latency counters, output merger → UART TX,
+LEDs per lane. Each core has its **own I-BRAM and its own D-BRAM** (decided at the start of Phase 1, see
+section 8), so a core's normal loads and stores never wait for another core.
 
 Why core H is 3-stage: its code is short and branch-heavy; at the same 50 MHz a shorter pipeline loses
 fewer cycles per taken branch and per interrupt. Lanes L/M run mostly straight-line maths, where the
@@ -73,6 +75,19 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
 | 11 | on the board: Vivado build of the full system + book_demo, benchmarks, board_check | done: 50 MHz met (WNS +0.364 ns), 10 RAMB36, 0 latches; book_demo (726 bytes) and benchmarks (516 bytes) = model byte for byte, 2 runs each; board_check = model. **Phase 0 complete** |
 
 **We do not reorder steps.** The radix-4 divider is a Phase 3 (lane M) item, not Step 5.
+
+## 4b. Phase 1 steps (three lanes, same parts)
+
+Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
+
+| Step | What | Status |
+|---|---|---|
+| 12 | classifier (32 x 2-bit class table) + dispatcher + 3 queues (8 messages) + 3 order books, fed by the feed unit; no cores yet | done (35 tests): `rtl/feed/` classifier, dispatcher, market_lanes; cycle model `model/lanes_model.py` |
+| 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | |
+| 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | |
+| 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | |
+| 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | |
+| 17 | Vivado build + board run (end of Phase 1) | |
 
 ## 5. The base core today (after Step 11, end of Phase 0)
 
@@ -137,6 +152,14 @@ branch saving is small. To be backed by measurements (cycle counts on both cores
   + 4, load sample edge = model cycles + 3 (same frame as the cycle counter); message i on edge
   START + 3 + i. Checked by `soc` (market_probe reads at every residue, book_demo prints latencies):
   shifting any of these by one cycle fails the test.
+- **Three lanes (Step 12, not on the bus yet).** `rtl/feed/market_lanes.v` = feed_unit -> classifier
+  (32 x 2 bits, reset all ignore) -> dispatcher -> 3 queues (`sync_fifo`, 8 x 56 bits, LUT RAM) -> 3
+  order books (`DEPTH_L/M/H`, 8 each for now). A lane takes its queue's oldest message every edge unless
+  `hold[lane]`; a full queue makes the dispatcher and the whole feed wait. No holds: message i in its
+  book on edge START + 4 + i, done after START + COUNT + 3. STATUS bit0/bit1 count the queues (done =
+  feed done and queues empty). START (start or stop) empties the queues; starting clears the dispatcher
+  counters (ignored, per lane). Model: `model/lanes_model.py` (clock edge by clock edge).
+  Yosys trial: about 6,300 LUTs, 2,000 FFs, 24 RAM32M (queues), feed memory in block RAM.
 - **book_demo** (`sw/programs/book_demo`, demo feed `tb/vectors/feed/feed.hex`, stock 3): 34 book changes
   seen, 13 decisions (6 buy, 7 sell), book change -> decision 16..33 cycles (320..660 ns), final book =
   Python (7 bid / 7 ask levels). 726 bytes of output, 28,901 cycles in the model.
@@ -166,7 +189,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 TX queue full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun), +8 RX |
 | 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out |
 | 0xF000_0050 | mailbox |
-| 0xF000_0060 | classifier table |
+| 0xF000_0060 | classifier: +0 CLS_LO (RW, symbols 0-15, 2 bits each: 0 L, 1 M, 2 H, 3 ignore), +4 CLS_HI (symbols 16-31), +8 IGN (R, messages dropped as ignore). After reset every stock is ignore. On the bus from Step 13. |
 | 0xF000_0070 | feed control: +0 START (W bit0 1 start / 0 stop), +4 COUNT (RW, max 1024), +8 STATUS (R: bit0 running, bit1 done, [15:8] reserved-type drops, [31:16] bad-checksum drops) |
 | 0xF000_00F0 | system: +0 EXIT (W), +4 ID = 0x48465433 |
 | 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND, +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). Lane L exists (Step 10). |
@@ -195,6 +218,14 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   including the 5 cycle counts, identical to the model).
 - **Step 10/11:** timing at 50 MHz, BRAM inference, `INIT_FILE` loading: all checked in Step 11 (above).
 
+- **Step 13 (market model):** with the lanes, a message reaches its book one edge later than in
+  Phase 0 (edge W + 4 + i instead of W + 3 + i: it passes through its lane's queue). `market_model.py`
+  and the book_demo answers must move with it; the decisions / latencies book_demo prints may change.
+  A stop on edge W now empties the queues: the message handed to the dispatcher on edge W is lost
+  (in Phase 0 it still reached the book).
+- **Phase 2:** nothing holds a lane yet (the `hold` input of `market_lanes` is 0). If lane hardware
+  ever needs the book to stand still, it uses `hold`; the queue then fills and the feed waits.
+
 ## 8. Decisions (and why)
 
 | Decision | Why |
@@ -212,6 +243,12 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Broken checksums only on adds in generated feeds | a dropped cancel/trade would leave a stale level that can cross the book |
 | Split lanes by symbol, not price | one stock's book must stay in one place |
 | Classes fixed at start-up | moving a live order book between lanes is slow and error-prone |
+| Class table resets to "ignore" for every stock | nothing reaches a lane by accident before the program has set the table |
+| One stock per lane (Phase 1) | one book per lane; a lane may get several stocks of its class, its book keeps the one it follows. Several books per lane would be up to 32 books |
+| A full lane queue makes the feed wait (no drops) | a lost cancel or trade leaves a wrong book; a slow lane briefly holding up the others is the lesser problem. Ignored stocks never wait |
+| Each core gets its own I-BRAM and D-BRAM; only a small shared RAM goes through the arbiter | with one shared D-BRAM every load and store would depend on the other cores (harder to model exactly, and the arbiter would sit in the core's slowest path). Each core can run its own program (Phase 3 needs it) |
+| Output merger sends whole lines, tagged by lane | three cores print at once; lines never mix and the output can still be checked byte for byte |
+| The lane queues reuse `rtl/periph/sync_fifo.v` | already tested; it was written for this |
 
 ## 9. Working rules
 

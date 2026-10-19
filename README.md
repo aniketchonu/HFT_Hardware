@@ -13,7 +13,7 @@ rtl/include/   message format + address map (the only place they're defined)
 rtl/core/      the processor (5-stage RV32IM pipeline); see rtl/core/CHANGES.md
 rtl/mem/       instruction and data memory (block RAM)
 rtl/periph/    UART
-rtl/feed/      feed memory, message parser, feed unit (later: classifier, dispatcher)
+rtl/feed/      feed memory, message parser, feed unit, classifier, dispatcher, market_lanes (the 3 lanes)
 rtl/orderbook/ order book
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
@@ -112,4 +112,13 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 10: feed unit + order book on the core's MMIO bus, `book_demo` (the core trading one stock, book change -> decision in 16-33 cycles), cycle-exact model of it all
 - [x] Step 11: on the board: `book_demo` and `benchmarks` print exactly what the model says, byte for byte, 2 runs each; the full system meets 50 MHz (WNS +0.364 ns, 4,939 LUTs, 10 block RAMs)
 
-**Phase 0 is done.** The next phases (more cores, the three lanes, risk checks) are described in [`docs/DESIGN.md`](docs/DESIGN.md) and not started yet.
+**Phase 0 is done.**
+
+Phase 1 (three lanes, each with its own queue, order book and core):
+
+- [x] Step 12: the feed splits into three lanes: a class table sends each stock to lane L, M or H (or ignores it), each lane has a queue of 8 messages and its own order book; a full queue makes the feed wait, nothing is lost (`rtl/feed/market_lanes.v`)
+- [ ] Step 13: lanes M and H and the class table on the core's bus
+- [ ] Step 14: memory for three cores, 3-way arbiter
+- [ ] Step 15: three cores, mailbox, output merger
+- [ ] Step 16: three-lane trading demo
+- [ ] Step 17: on the board
