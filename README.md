@@ -2,9 +2,9 @@
 
 A trading processor for the Digilent Nexys A7-100T FPGA board. Market messages come in, hardware order books keep track of the bids and asks, and RISC-V cores decide whether to buy or sell. Every step takes a fixed, known number of clock cycles, so the time from message to decision is the same every time.
 
-The processor is a 5-stage RV32IM pipeline written in plain Verilog-2001. It runs C programs compiled with a standard RISC-V GCC.
+The processor is a 5-stage RV32IM pipeline written in plain Verilog-2001. It runs C programs compiled with a standard RISC-V GCC, with a small C library of our own (`printf`, `memcpy` and friends).
 
-Full design: the design PDF in `docs/`. How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Putting it on the board: [`docs/BOARD.md`](docs/BOARD.md).
+The whole design and the plan: [`docs/DESIGN.md`](docs/DESIGN.md). What's built so far, step by step: `docs/Implementation_Notes.pdf`. How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Putting it on the board: [`docs/BOARD.md`](docs/BOARD.md).
 
 ## Repository layout
 
@@ -22,8 +22,8 @@ rtl/top/       hft_soc.v (core + memories + devices); top_board.v (the Nexys A7 
 tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
-sw/lib/        startup code, linker script, C helpers
-sw/programs/   C programs (one folder each)
+sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h)
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -68,14 +68,18 @@ After adding a testbench to `scripts/run_tests.py`, run `python scripts/run_test
 python scripts/build_sw.py smoke         # compile sw/programs/smoke -> build/smoke/imem.hex, dmem.hex
 python model/rv32im_iss.py build/smoke/imem.hex build/smoke/dmem.hex   # run it on the Python CPU model
 
+python model/bench_ref.py                # remake the benchmark data + answers (sw/programs/benchmarks/bench_data.*)
+
 python model/feed_gen.py --n 200 --seed 3    # make a test market feed in tb/vectors/feed/
 python model/gen_core_vectors.py         # remake the core test programs + expected answers
 python model/gen_core_vectors.py --rebuild-c   # also recompile the C programs (needs RISC-V GCC)
+                                               # and save them; do this after changing any C file
 python scripts/gen_headers.py            # after editing anything in rtl/include/
 
 vivado -mode batch -source scripts/build_board.tcl     # bitstream for the board (docs/BOARD.md)
 vivado -mode batch -source scripts/program_board.tcl   # load it over USB
 python scripts/board_check.py --port COM5               # compare the board's output with the model
+# the same three with "-tclargs benchmarks" / "--prog benchmarks --runs 2" for the C benchmarks
 ```
 
 ## Contributing
@@ -84,6 +88,8 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - Every new module needs a self-checking testbench and an entry in `scripts/run_tests.py`. The rules for testbenches are in `docs/VERIFICATION.md`.
 - Verilog is plain Verilog-2001 (works in every Vivado version). C is C89 style.
 - Constants and strings in C go to data memory (the linker script does this). The core can't read data out of instruction memory.
+- C programs get `sw/lib/libc.h` (`printf`, `putchar`, `memcpy`, `memset`, `memcmp`, `strlen`) and `sw/lib/hal.h` (UART, cycle counter, exit). There is no heap and no floating point.
+- After changing a C program or anything in `sw/lib/`, run `python model/gen_core_vectors.py --rebuild-c` so the saved program and its expected output are remade. A C program must check itself and return 0; the script stops if it doesn't.
 
 ## Progress
 
@@ -95,7 +101,7 @@ python scripts/board_check.py --port COM5               # compare the board's ou
 - [x] Step 5: divider connected (every divide takes exactly 34 cycles in EX); MMIO stall made once-per-load
 - [x] Step 6: MMIO devices (UART with 16-byte TX queue, cycle counter, SYS) + full-system test
 - [x] Step 6b: early board check: runs on the real board at 50 MHz, output identical to the model byte for byte (see `docs/BOARD.md`; timing fixes in `docs/TIMING_LOG.md`)
-- [ ] Step 7: the 5 C benchmarks
+- [x] Step 7: the 5 C benchmarks (add, sub, sort, fib, xor), small C library, reset button reloads `.data` (simulation done; board run in `docs/BOARD.md`)
 - [ ] Step 8: feed memory + message parser
 - [ ] Step 9: order book (DEPTH parameter)
 - [ ] Step 10: order book on MMIO + top level

@@ -94,6 +94,41 @@ press reset, type something, and press Ctrl-D to end.
 | 3 | it finished with exit code 0 (all checks passed) |
 | 15-8 | exit code (number of failed checks) |
 
+## The C benchmarks (Step 7)
+
+`sw/programs/benchmarks` runs five small C programs (add, sub, sort, fib, xor), checks
+each answer against the one worked out in Python (`model/bench_ref.py`) and prints the
+cycles each one took. Build and load it the same way, with the program name:
+
+```
+vivado -mode batch -source scripts/build_board.tcl -tclargs benchmarks
+vivado -mode batch -source scripts/program_board.tcl -tclargs benchmarks
+python scripts/board_check.py --port COM5 --prog benchmarks --runs 2
+```
+
+`--runs 2` asks you to press the reset button twice and checks both runs. You should see:
+
+```
+HFT benchmarks (cycles at 50 MHz)
+lib: memset memcpy memcmp strlen PASS
+printf: [-123] [4294967173] [ff85] [0000BEEF] [   42] [42   ] [-0042] [x] [hi  ] [abcd] [%]
+add   sum of 256 numbers          0xEF9FC207   1547 cycles  PASS
+sub   128 differences, summed     0x4D0E071D   2062 cycles  PASS
+sort  insertion sort, 64 numbers  0xA9C72634   8703 cycles  PASS
+fib   fib(0..47) in a loop        0xB11924E1    386 cycles  PASS
+xor   512 xorshift values, xor-ed 0xEA7D2ADC   8205 cycles  PASS
+benchmarks: 5 of 5 passed
+BOARD CHECK PASSED: 516 bytes from the board, all exactly as the model says (benchmarks, 2 runs, identical)
+```
+
+LED3 on (exit code 0) means every check passed.
+
+Why two runs: the reset button restarts the program but doesn't reload the block RAMs.
+`sort` sorts its array in place, in `.data`. Since Step 7 the start-up code puts the
+starting values of `.data` back every time, so the second run sorts the same unsorted
+array and prints exactly the same numbers. Without that, the second run would find the
+array already sorted and print a much smaller cycle count for `sort`.
+
 ## Running another program
 
 Any program folder in `tb/vectors/core/` works, for example the C smoke test:
@@ -116,10 +151,12 @@ python scripts/board_check.py --port COM5 --prog smoke
 
 ## Notes
 
-- Pressing reset restarts the program but does not reload the memories. Values the last run
-  wrote to initialised variables (`.data`) stay. `board_check` only writes to `.bss` (cleared
-  at start), so it gives the same output every time. Step 7 fixes this for all programs.
+- Pressing reset restarts the program but does not reload the memories. The start-up code
+  (`sw/lib/crt0.S`) handles that: it copies the starting values of `.data` back from a saved
+  copy and clears `.bss`, so every run starts the same way (Step 7).
 - The design only lives in the FPGA until the board is switched off.
+- Every program needs its own bitstream (the program is baked into the block RAMs), so
+  switching programs means running `build_board.tcl` again with the new name.
 - Files: `rtl/top/top_board.v` (board top level), `constraints/nexys_a7.xdc` (pins),
   `scripts/build_board.tcl`, `scripts/program_board.tcl`, `scripts/board_check.py`.
   Simulation test of the same top level: `tb/top/tb_top_board.v`.

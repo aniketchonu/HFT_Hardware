@@ -30,6 +30,7 @@ The golden model says what the answer should be. Hardware is compared against it
 - `msg.py`: the 64-bit message (pack, unpack, checksum)
 - `feed_gen.py`: realistic test feeds, where every cancel and trade matches something resting in the book
 - `rv32im_iss.py`: an RV32IM instruction simulator, the reference for the core
+- `bench_ref.py`: the inputs and right answers for the 5 C benchmarks (Step 7), worked out in plain Python
 - coming: order book model, lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -60,7 +61,7 @@ The golden models have their own tests too, because a wrong model would make us 
 | `vivado_tcl` | `scripts/run_tests.py --check-vivado-tcl` | The Vivado project script has a simulation set for every testbench |
 | `py_msg` | `model/tests/test_msg.py` | Message packing, field limits, a known hex value, every 1-bit error caught by the checksum |
 | `py_feed_gen` | `model/tests/test_feed_gen.py` | Repeatable feeds, the book never goes negative, all types/classes present, bad checksums exactly where asked |
-| `py_iss` | `model/tests/test_iss.py` | ISS matches the RISC-V spec: M-extension corner cases, every ALU op, branches, loads/stores, x0, errors, MMIO, compiled smoke program |
+| `py_iss` | `model/tests/test_iss.py` | ISS matches the RISC-V spec: M-extension corner cases, every ALU op, branches, loads/stores, x0, errors, MMIO (UART STATUS reads "TX idle"), smoke program freshly compiled from its source |
 | `msg_format` | `tb/include/tb_msg_format.v` | Verilog field macros + checksum agree with Python on 2,308 messages (270 with bad checksums) |
 | `uart` | `tb/periph/tb_uart_loopback.v` | UART frame shape and exact timing, all 256 values, back-to-back, ±3% clock error, glitch rejection, reset mid-frame |
 | `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
@@ -71,9 +72,11 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_directed` | `tb/core/tb_core.v` + `SUITE=directed` | 13 hand-written programs, one per pipeline danger: load-use, forwarding at distance 1/2/3, branch/jump flushes, branch/jump to the very next instruction, JAL/JALR, x0, byte/half loads and stores, MUL, MMIO stall, store→load, CSR instructions, divides (corner cases, back to back, next to MMIO reads/writes and branches) |
 | `core_random` | `tb/core/tb_core.v` + `SUITE=random` | 40 random programs (seed 1, ~250 instructions each, sources biased toward the last 3 results; includes CSR instructions, divides, and branches/jumps to the next instruction) |
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), exit codes |
-| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` (the program that goes on the board) twice, pressing the reset button in between; both runs must print exactly what the model printed |
-| `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong |
+| `core_bench` | `tb/core/tb_core.v` + `SUITE=bench` | the 5 C benchmarks (add, sub, sort, fib, xor) and the C library on the core: registers, all of D-BRAM, every UART byte (including the printed cycle counts) and the exact total cycle count (C8) |
+| `py_bench_ref` | `model/tests/test_bench_ref.py` | the Python reference on hand-worked cases; `bench_data.c/.h` up to date; the benchmark program's output (saved program, and a fresh build from the C source if a compiler is there) has exactly Python's answers, all PASS, and a `printf` line identical to Python's `%` formatting |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes |
+| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data` |
+| `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2 |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
@@ -103,14 +106,28 @@ The ISS answers cycle-counter reads with the same timing model (`model_cycles()`
 offset measured once on the core), so a program that reads the counter gets the same value from
 the ISS as from the core, and `directed/cycle_read` checks those values register for register.
 
-`tb_core.v` uses pretend devices on purpose (the UART is never busy), so the timing stays exact.
+`tb_core.v` uses pretend devices on purpose (the UART is never busy: STATUS reads 4, "queue not
+full, TX idle", the same as the ISS), so the timing stays exact.
 The real devices are checked by `mmio_devices` and, together with the core, by `soc`.
 
-The vectors are committed, so no RISC-V compiler is needed. The smoke program itself
-(`imem.hex`, `dmem.hex`) is kept as it is; its expected answers are re-made by the ISS on
-every run, so they follow changes to the ISS or the timing model without recompiling.
-To recompile the C source, run `python model/gen_core_vectors.py --rebuild-smoke`
-(needs a RISC-V compiler).
+The vectors are committed, so no RISC-V compiler is needed. The C programs themselves
+(`smoke`, `board_check`, `benchmarks`: `imem.hex`, `dmem.hex`) are kept as they are; their
+expected answers are re-made by the ISS on every run, so they follow changes to the ISS or
+the timing model without recompiling. To recompile the C sources, run
+`python model/gen_core_vectors.py --rebuild-c` (needs a RISC-V compiler). The saved
+programs were built with RISC-V GCC 13.2 (`riscv64-unknown-elf-gcc`); a different GCC
+version gives different code and so different cycle counts, which is fine as long as the
+saved program and its answers are remade together.
+
+Two rules protect the C programs (Step 7):
+- Every C program checks itself and returns the number of failed checks.
+  `gen_core_vectors.py` stops with an error if one ends with a non-zero code on the ISS, so a
+  broken program can never become the "expected" answer the hardware is compared with.
+  If a compiler is installed but a program doesn't compile, it stops too (before Step 7 it
+  quietly kept the old saved program).
+- `py_iss` (smoke) and `py_bench_ref` (benchmarks) also compile the C source fresh and run it
+  on the ISS, so a change to a C file or to `sw/lib/` that breaks something fails a test even
+  before the saved program is remade.
 
 What these tests found in the core (both fixed, see `rtl/core/CHANGES.md`): a D-BRAM load
 right after an MMIO access got the MMIO data, and JALR didn't clear bit 0 of its target.
@@ -197,6 +214,22 @@ Mutation check (Step 6b), each one fails at least one test:
 | `tb_soc` sends the RX bytes without waiting for the prompt | soc (board_check loses bytes) |
 | one byte of the board's output wrong | py_board_check |
 | timing fix T1: BGE taken on `lt`, BNE taken on `eq`, signed branch compare made unsigned, JAL target from rs1 | core_directed, core_random |
+
+Mutation check (Step 7), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| crt0 doesn't copy `.data` (no copy loop) | py_iss (smoke fails its `.data` checks), py_bench_ref; `gen_core_vectors.py --rebuild-c` refuses |
+| the old layout: `.data` stored at its run address, no copy at start | top_board (second `benchmarks` run: `sort` sees a sorted array, prints a different cycle count) |
+| `printf` ignores the `0` flag | py_bench_ref (printf line) |
+| `printf` drops the minus sign | py_bench_ref (printf line) |
+| `memcpy` copies one byte too few | py_bench_ref (library check fails) |
+| sort in the wrong direction | py_bench_ref |
+| xorshift uses `>> 16` instead of `>> 17` | py_bench_ref |
+| fib table starts 1, 1 | py_bench_ref |
+| an expected answer in `bench_data.h` changed by hand | py_bench_ref (file out of date) |
+| `tb_core`'s pretend STATUS reads 0 again (not the ISS's value) | core_directed, core_random, core_bench |
+| the board's second run differs from the first | py_board_check |
 
 ## Adding a test
 

@@ -1,0 +1,132 @@
+# The design
+
+This is what we're building and why, in one place. For what is actually built so far
+(step by step) see `docs/Implementation_Notes.pdf`; for the exact numbers and rules
+the team works from, `docs/PROJECT_FACTS.md`.
+
+## The idea
+
+A trading machine on one FPGA board (Digilent Nexys A7-100T, Artix-7).
+
+Market messages come in. Hardware keeps an order book per stock (the best prices
+people are offering to buy and sell at). Small RISC-V processors look at the books
+and decide whether to buy or sell. A risk check can veto the decision before it
+goes out.
+
+The point we care about most: **the time from a message coming in to a decision
+going out is fixed and known in advance**, to the clock cycle. No caches, no branch
+prediction, no floating point, nothing whose timing depends on what happened before.
+We can work out the latency on paper and then show the board takes exactly that long.
+
+Everything runs on one 50 MHz clock (the board's 100 MHz divided by 2), so one
+cycle is 20 ns.
+
+## The pieces
+
+```
+              market feed (UART or feed memory)
+                         |
+                   message parser          64-bit messages, checksum checked
+                         |
+                    classifier             which lane does this stock belong to?
+               /         |         \
+          lane L       lane M      lane H  (each: a small queue + its own order book
+        (calm)       (trending)   (jumpy)   + its own strategy hardware + its own core)
+               \         |         /
+            risk checks, mailbox, output merger
+                         |
+                   UART out, LEDs
+```
+
+### Messages
+
+Every market message is one 64-bit word:
+
+| Bits | Field | Meaning |
+|---|---|---|
+| 63:62 | type | 00 add an order, 01 cancel, 10 trade, 11 reserved |
+| 61 | side | 0 bid (buy), 1 ask (sell) |
+| 60:56 | symbol | which stock, 0-31 |
+| 55:40 | order id | 0-65535 |
+| 39:24 | price | in ticks (whole numbers, no decimals) |
+| 23:8 | quantity | |
+| 7:0 | checksum | XOR of the other 7 bytes |
+
+The master copy of this layout is `rtl/include/msg_format.vh`; C and Python copies
+are generated from it.
+
+### The three lanes
+
+Stocks are split by symbol, never by price, because one stock's order book has to
+stay in one place. At start-up a table says which lane each of the 32 symbols goes to
+(or that it's ignored). The table isn't changed while running: moving a live order
+book from one lane to another would be slow and easy to get wrong.
+
+Each lane is tuned for a different kind of stock:
+
+| | Lane L (low volatility) | Lane M (mid volatility) | Lane H (high volatility) |
+|---|---|---|---|
+| Strategy | mean reversion: buy/sell when the price moves away from its average | momentum: follow the trend of the last 16 prices | only trade when the spread is wide; after a big jump, cool down |
+| Order book depth | 16 price levels per side | 8 | 4 |
+| Special hardware | EMA unit (running average, 1 cycle) | history buffer + multiply-accumulate unit + slope calculator (~16 cycles) | price-jump detector that interrupts the core |
+| Risk | position limit | position limit | 5 rules in 1 cycle: position, order size, price band, rate limit, kill switch |
+| Core | 5-stage RV32IM | 5-stage RV32IM | 3-stage RV32IM with interrupts |
+| Custom instructions | `ema.upd`, `ema.rd` | `mac.clr`, `mac`, `mac.rd` | `mret` + the interrupt registers |
+| Divider | none (shifts instead) | faster radix-4 (~17 cycles) | standard (34 cycles) |
+
+Why lane H gets a shorter pipeline: its code is short and full of branches, and a
+3-stage pipeline loses fewer cycles on every taken branch and every interrupt.
+Lanes L and M run mostly straight-line maths, where that saving is small. We'll back
+this up with measured cycle counts and clock speeds.
+
+Shared between the lanes: a 3-way arbiter for the shared data memory (fixed priority
+H, then L, then M; the core that loses waits exactly 1 cycle), a mailbox between the
+cores with a "kill" broadcast, cycle counters per lane, and one output merger that
+sends the decisions out over the UART.
+
+### The processor
+
+A 5-stage RV32IM RISC-V pipeline (fetch, decode, execute, memory, write-back),
+written in plain Verilog-2001. It runs C programs built with a normal RISC-V GCC.
+Program and data each sit in a 16 KB block RAM, read in exactly 1 cycle. Talking to
+the hardware (UART, counters, order books, lanes) is done with loads and stores to
+addresses starting with `0xF` (memory-mapped I/O). The full address list is in
+`rtl/include/mmio_map.vh`.
+
+Because there is nothing in it whose timing depends on history, the number of cycles
+any program takes is a simple formula of what it executes:
+
+    cycles = instructions + 2 x (taken branches and jumps) + 1 x (I/O reads)
+             + 33 x (divides) + 3
+
+The tests check this formula to the cycle on every test program.
+
+## The plan, in phases
+
+Each phase ends with something that works. If we run out of time, we show the last
+finished phase.
+
+| Phase | What gets added | What works at the end |
+|---|---|---|
+| 0. Base | one cleaned-up core, divider, message parser, one order book | one core trading one stock |
+| 1. Three lanes, same parts | classifier, dispatcher, 3 queues, 3 order books, 3 copies of the core, arbiter, mailbox, output merger | three lanes running side by side |
+| 2. Lane hardware | EMA unit (L), history + MAC + momentum (M), jump detector + extended risk (H), book depths 16/8/4 | three different hardware strategies |
+| 3. Core specialisation | custom instructions in cores L and M, radix-4 divider in M, 3-stage core with interrupts in H | three different cores |
+| 4. Measure and demo | performance counters, per-lane latency, live feed over the UART if time allows, final test run | numbers and a live demo |
+
+If time gets short we drop, in this order: the live UART feed, the radix-4 divider,
+interrupts (core H then polls instead).
+
+Phase 0 is split into Steps 0-11. The README shows which ones are done.
+
+## Decisions and why
+
+| Decision | Why |
+|---|---|
+| No floating point anywhere | prices are whole ticks; whole-number maths is exact and always takes the same time |
+| No caches, no branch prediction | they make timing depend on history; we want latency you can work out on paper |
+| No full C library | 16 KB of program memory; a small library of our own instead (`sw/lib/`) |
+| Split lanes by symbol, not by price | one stock's book must stay in one place |
+| Lane table fixed at start-up | moving a live order book between lanes is slow and error-prone |
+| Everything checked against Python models | hardware is compared with an answer worked out independently, never with "looks right" |
+| Everything checked on the board too | simulation can't see wrong pins, clocks or timing; the board compares its output with the model byte for byte |
