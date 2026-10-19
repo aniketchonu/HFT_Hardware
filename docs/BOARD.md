@@ -150,8 +150,8 @@ the feed memory). It should print (726 bytes, the same in both runs):
 ```
 HFT book demo: stock 3, 1024 messages from the feed memory
 feed done: 20 bad checksums dropped, 0 reserved dropped
-while it ran: saw 34 book changes, made 13 decisions (6 buy, 7 sell)
-book change -> decision: min 16, max 33, total 293 cycles
+while it ran: saw 33 book changes, made 14 decisions (6 buy, 8 sell)
+book change -> decision: min 16, max 31, total 316 cycles
 book of stock 3: 7 bid levels, 7 ask levels
   ...
 book demo: PASS (book = Python model)
@@ -192,6 +192,15 @@ Run everything from the repository folder (`/mnt/d/...`), so `cmd.exe` starts in
 **Always give the program name to `program_board.tcl`.** Without it, it loads `board_check`'s
 bitstream, and `board_check.py --prog book_demo` then fails with "HFT board check" on the board's
 side of the diff.
+
+(These are the numbers since Step 13, where every message spends one cycle in its lane's
+queue. The Step 11 board run, before that, printed 34 changes and 13 decisions, 16 to 33 cycles.)
+
+## One core, three lanes (Step 13)
+
+`sw/programs/lanes_check` sends stock 3 to lane L, 6 to lane M and 9 to lane H, plays the
+demo feed, goes round the three lanes making decisions, and checks all three books
+against Python at the end (685 bytes). Same commands, with `lanes_check`.
 
 ## Running another program
 
