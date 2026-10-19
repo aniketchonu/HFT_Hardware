@@ -27,6 +27,7 @@ To add a test: add one entry to TESTS below.
 import argparse
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,7 +52,8 @@ CORE_VECTORS = [PY, "model/gen_core_vectors.py"]
 # the full system: core + memories + MMIO devices + feed unit + order book (Step 10)
 SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs.v", "rtl/periph/sync_fifo.v",
            "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v",
-           "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]
+           "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v",
+           "rtl/feed/classifier.v", "rtl/feed/dispatcher.v", "rtl/feed/market_lanes.v"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 LANES_VECTORS = [PY, "model/gen_lanes_vectors.py"]
@@ -138,16 +140,20 @@ TESTS = [
              "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "py_market_model",
-     "about": "cycle-exact market model (used by the ISS): when the book, STATUS, done, drops, TIN appear; stop, restart, CFG",
+     "about": "cycle-exact market model (used by the ISS): 3 lanes, class table, when books/STATUS/done/drops/TIN appear; stop, restart, CFG",
      "cmd": [PY, "model/tests/test_market_model.py"]},
     {"name": "py_book_demo_ref",
      "about": "book_demo's expected book (sw/programs/book_demo/book_exp.h) is up to date with the Python models",
      "cmd": [PY, "model/book_demo_ref.py", "--check"]},
+    {"name": "py_lanes_check_ref",
+     "about": "lanes_check's expected books (sw/programs/lanes_check/lanes_exp.h) are up to date with the Python models",
+     "cmd": [PY, "model/lanes_check_ref.py", "--check"]},
     {"name": "market_regs",
-     "about": "feed + book on the MMIO bus: address decode, CFG/LEVEL/SIGNAL, whole run vs Python, STATUS bit0 set/clear rules",
+     "about": "feed, class table, 3 lanes on the MMIO bus: decode, CFG/LEVEL/SIGNAL/TOUT per lane, whole run vs Python, STATUS bit0, START/CFG",
      "pre": [FEED_VECTORS, BOOK_VECTORS],
      "tb": "tb/mmio/tb_market_regs.v",
-     "src": ["rtl/mmio/market_regs.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
+     "src": ["rtl/mmio/market_regs.v", "rtl/feed/market_lanes.v", "rtl/feed/classifier.v", "rtl/feed/dispatcher.v",
+             "rtl/periph/sync_fifo.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "div_unit",
      "about": "divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random",
@@ -173,7 +179,7 @@ TESTS = [
      "pre": [CORE_VECTORS],
      "cmd": [PY, "model/tests/test_bench_ref.py"]},
     {"name": "soc",
-     "about": "full system (core + BRAMs + real UART/counter/SYS): UART pin output, RX echo, counter, benchmarks, exit code vs ISS",
+     "about": "full system vs ISS: UART pin output, RX echo, counter, benchmarks, market_probe (all D-BRAM), book_demo, lanes_check",
      "pre": [CORE_VECTORS],
      "tb": "tb/top/tb_soc.v",
      "src": CORE_SRC + SOC_SRC,
@@ -299,10 +305,11 @@ def run_test(t):
         code, out, dt = run(["vvp", "-n", str(vvp), "+VECDIR=tb/vectors"] + ["+" + pa for pa in t.get("plusargs", [])])
         log.append(out)
     text = "\n".join(log)
-    if "TEST PASSED" in text and "TEST FAILED" not in text and code == 0:
+    failed = "TEST FAILED" in text or code != 0
+    if not failed and re.search(r"(?m)^0 passed, 0 failed, [1-9][0-9]* skipped", text):
+        status = "SKIP"                 # a Python test file whose cases were all skipped
+    elif not failed and "TEST PASSED" in text:
         status = "PASS"
-    elif "skipped" in text and "0 passed" in text:
-        status = "SKIP"
     else:
         status = "FAIL"
     return status, text, dt
