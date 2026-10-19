@@ -57,6 +57,7 @@ SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 LANES_VECTORS = [PY, "model/gen_lanes_vectors.py"]
+TRI_VECTORS = [PY, "model/gen_tri_vectors.py"]
 
 TESTS = [
     {"name": "headers",
@@ -194,6 +195,17 @@ TESTS = [
      "about": "scripts/board_check.py against a pretend board: passes the right output, catches 1 wrong byte",
      "pre": [CORE_VECTORS],
      "cmd": [PY, "scripts/board_check.py", "--selftest"]},
+    {"name": "py_multi_iss",
+     "about": "three-core model: one shared access per cycle, longest waiting first then H > L > M, a wait costs one cycle, store + divide",
+     "cmd": [PY, "model/tests/test_multi_iss.py"]},
+    {"name": "arbiter3",
+     "about": "3-way arbiter vs a model every cycle: one grant, longest waiting first, H > L > M, never more than 2 cycles waiting, 60000 random",
+     "tb": "tb/mem/tb_arbiter3.v", "src": ["rtl/mem/arbiter3.v"]},
+    {"name": "tri_core",
+     "about": "three real cores + shared RAM vs the lockstep model: 13 cases, exact exit cycle and waits per core, regs, D-BRAMs, shared RAM",
+     "pre": [TRI_VECTORS],
+     "tb": "tb/top/tb_tri_core.v", "src": CORE_SRC + ["rtl/mem/shared_ram.v", "rtl/mem/arbiter3.v"],
+     "inc": ["rtl/core"]},
     {"name": "core_freeze",
      "about": "core vs ISS: all 53 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change",
      "pre": [CORE_VECTORS],
