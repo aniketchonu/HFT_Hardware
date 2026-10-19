@@ -1,0 +1,7 @@
+free 1024 ffaa5500 ffffffff 0 6 9
+light 1024 ffaa5500 ffffffff 3 4 11
+m_burst 1024 ffaa5500 ffffffff 1 5 8
+all_burst 1024 ffaa5500 ffffffff 2 7 10
+remap 1024 ff5500aa ffffffff 5 10 2
+one_lane 700 fffffc3f ffffffff 3 0 0
+short 37 fff7cfc6 ffffffff 6 9 0
