@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 12 done (Phase 1 started): the feed splits into three lanes (classifier, dispatcher, 3 queues, 3 order books), not on the core's bus yet. 35 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
+Last updated: Step 13 done: the class table and lanes L / M / H are on the core's bus (still one core); `lanes_check` watches all three. 36 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
 
 ---
 
@@ -83,7 +83,7 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 | Step | What | Status |
 |---|---|---|
 | 12 | classifier (32 x 2-bit class table) + dispatcher + 3 queues (8 messages) + 3 order books, fed by the feed unit; no cores yet | done (35 tests): `rtl/feed/` classifier, dispatcher, market_lanes; cycle model `model/lanes_model.py` |
-| 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | |
+| 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | done (36 tests): `market_regs.v` on `market_lanes`, per-lane TIN / TOUT, 3-lane cycle-exact model in the ISS, `lanes_check` |
 | 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | |
 | 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | |
 | 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | |
@@ -160,11 +160,22 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
   feed done and queues empty). START (start or stop) empties the queues; starting clears the dispatcher
   counters (ignored, per lane). Model: `model/lanes_model.py` (clock edge by clock edge).
   Yosys trial: about 6,300 LUTs, 2,000 FFs, 24 RAM32M (queues), feed memory in block RAM.
-- **book_demo** (`sw/programs/book_demo`, demo feed `tb/vectors/feed/feed.hex`, stock 3): 34 book changes
-  seen, 13 decisions (6 buy, 7 sell), book change -> decision 16..33 cycles (320..660 ns), final book =
-  Python (7 bid / 7 ask levels). 726 bytes of output, 28,901 cycles in the model.
-- `hal.h`: `feed_start/stop/status`, `book_follow/status/bid/ask/depth/last/counters/level/signal`,
-  `cycles_tin/tout`.
+- **On the bus with three lanes (Step 13).** `market_regs.v` now holds `market_lanes`: class table at
+  0xF000_0060, lanes L / M / H at 0x100 / 0x200 / 0x300 (same layout each, plus +24 TIN and +28 TOUT
+  per lane, taken from the cycle counter). START empties all three books; a lane's CFG empties only its
+  book. Lane L's stamps still drive the counter's TIN / TOUT. Message i reaches its book on edge
+  START + 4 + i (one edge in the queue); a stop on edge W loses the message handed to the dispatcher on
+  W. **The class table resets to "ignore": every program must set it** (`class_assign()`).
+- **book_demo** (`sw/programs/book_demo`, demo feed `tb/vectors/feed/feed.hex`, stock 3 -> lane L):
+  since Step 13: 33 book changes seen, 14 decisions (6 buy, 8 sell), book change -> decision 16..31
+  cycles, total 316; final book = Python (7 bid / 7 ask levels). 726 bytes, 28,913 cycles in the model.
+  (Phase 0 / Step 11 on the board: 34 changes, 13 decisions, 16..33, total 293: one edge earlier.)
+- **lanes_check** (`sw/programs/lanes_check`, Step 13): stocks 3 / 6 / 9 -> lanes L / M / H, one core goes
+  round the three lanes; 7 changes seen per lane (it misses many, it is one core for three lanes),
+  latencies L 20..33, M 17..32, H 22..46; all three books, counters and IGN (726) = Python
+  (`lanes_exp.h`, `model/lanes_check_ref.py`). 685 bytes, 26,005 cycles in the model.
+- `hal.h`: `feed_start/stop/status`, `class_assign/class_ignored`, `lane_follow/status/bid/ask/depth/
+  last/counters/level/signal/tin/tout(lane, ...)`, `book_*` (= lane L), `cycles_tin/tout` (= lane L).
 - Yosys trial synthesis of the whole `hft_soc` (book_demo images): about 5,500 LUTs (9%), 2,900 FFs,
   8 RAMB36 + 3 RAMB18, 12 DSP48, no latches. **Vivado (Step 11): 4,939 LUTs, 2,871 FFs, 10 RAMB36
   (the feed memory became 2 RAMB36), 12 DSP48, 0 latches, WNS +0.364 ns, WHS +0.144 ns at 50 MHz.**
@@ -187,12 +198,12 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Address | What |
 |---|---|
 | 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 TX queue full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun), +8 RX |
-| 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out |
+| 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out (lane L's; every lane also has its own) |
 | 0xF000_0050 | mailbox |
-| 0xF000_0060 | classifier: +0 CLS_LO (RW, symbols 0-15, 2 bits each: 0 L, 1 M, 2 H, 3 ignore), +4 CLS_HI (symbols 16-31), +8 IGN (R, messages dropped as ignore). After reset every stock is ignore. On the bus from Step 13. |
+| 0xF000_0060 | classifier: +0 CLS_LO (RW, symbols 0-15, 2 bits each: 0 L, 1 M, 2 H, 3 ignore), +4 CLS_HI (symbols 16-31), +8 IGN (R, messages dropped as ignore). After reset every stock is ignore. On the bus since Step 13. |
 | 0xF000_0070 | feed control: +0 START (W bit0 1 start / 0 stop), +4 COUNT (RW, max 1024), +8 STATUS (R: bit0 running, bit1 done, [15:8] reserved-type drops, [31:16] bad-checksum drops) |
 | 0xF000_00F0 | system: +0 EXIT (W), +4 ID = 0x48465433 |
-| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND, +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). Lane L exists (Step 10). |
+| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND, +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +24 TIN, +28 TOUT, +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). All three lanes exist (Step 13). |
 | 0xF000_0F00 | performance counters |
 
 ## 7. To do later (don't lose these)
@@ -218,11 +229,11 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   including the 5 cycle counts, identical to the model).
 - **Step 10/11:** timing at 50 MHz, BRAM inference, `INIT_FILE` loading: all checked in Step 11 (above).
 
-- **Step 13 (market model):** with the lanes, a message reaches its book one edge later than in
-  Phase 0 (edge W + 4 + i instead of W + 3 + i: it passes through its lane's queue). `market_model.py`
-  and the book_demo answers must move with it; the decisions / latencies book_demo prints may change.
-  A stop on edge W now empties the queues: the message handed to the dispatcher on edge W is lost
-  (in Phase 0 it still reached the book).
+- **Step 17 (board):** book_demo's numbers changed in Step 13 (one edge in the queue): the board run at
+  the end of Phase 1 must match the new answers (33 changes, 14 decisions, 16..31, total 316), not the
+  Step 11 ones. Also run `lanes_check` on the board.
+- **Model edge case (not used by programs):** a stop written on the very edge the feed would finish:
+  the hardware does not set done, the model says done.
 - **Phase 2:** nothing holds a lane yet (the `hold` input of `market_lanes` is 0). If lane hardware
   ever needs the book to stand still, it uses `hold`; the queue then fills and the feed waits.
 
