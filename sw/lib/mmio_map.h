@@ -50,6 +50,8 @@
 #define LANE_LEVEL_OFF       0x18u
 #define LANE_CNT_OFF         0x1Cu
 #define LANE_CFG_OFF         0x20u
+#define LANE_TIN_OFF         0x24u
+#define LANE_TOUT_OFF        0x28u
 #define LANE_RISK_OFF        0x30u
 #define LANE_SIGNAL_OFF      0x3Cu
 #define SYS_ID_VALUE         0x48465433u
