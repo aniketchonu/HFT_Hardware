@@ -87,7 +87,11 @@
 `define LANE_ASK_OFF       8'h08   // R: best ask price (0 if no asks)
 `define LANE_DEPTH_OFF     8'h0C   // R: [15:0] best bid qty, [31:16] best ask qty
 `define LANE_IND_OFF       8'h10   // lane L (Step 19): R [24:0] EMA of (bid+ask) x 256, [28:25] k, [31] valid;
-                                   //   W [3:0] k. Lanes M / H: reads 0 (slope / jump info later in Phase 2)
+                                   //   W [3:0] k. Lane M (Step 20): R [24:0] slope of the last 16 prices
+                                   //   (signed), [29:25] prices in the history, [30] busy, [31] valid.
+                                   //   Lane H: reads 0 (jump info, Step 21)
+`define MOM_N              16      // prices in lane M's history
+`define MOM_LATENCY        17      // edges from a new price to its slope
 `define EMA_K_RESET        4'd3    // lane L's EMA k after reset
 `define EMA_FRAC           8       // fraction bits of the EMA
 `define LANE_LAST_OFF      8'h14   // R: price of the last trade of this lane's stock
