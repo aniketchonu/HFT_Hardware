@@ -436,7 +436,9 @@ def market_probe():
     it runs, after done; levels, counters, time stamps; a stop in the middle, a
     restart, a symbol change in the middle. Every value read is stored in D-BRAM, and
     tb_soc compares all of D-BRAM with the ISS, which models the hardware's timing to
-    the cycle (model/market_model.py). Exit code = polls until the first run was done."""
+    the cycle (model/market_model.py). Since Step 19 it also reads lane L's EMA (IND)
+    back to back from START at every clock residue, and changes its k in the middle
+    of a run. Exit code = polls until the first run was done."""
     p = prologue()
     k = [0]
 
@@ -522,7 +524,7 @@ def market_probe():
     # short runs read back to back from the very START: one read every 3 cycles, started
     # 0, 1 or 2 cycles later, so every edge is hit and a 1-cycle timing error shows up
     for reg in (FEED_OFF + H.FEED_STATUS_OFF, LANE_OFF + H.LANE_BID_OFF, LANE_OFF + H.LANE_STATUS_OFF,
-                TIN_OFF, LANE_OFF + H.LANE_DEPTH_OFF):
+                TIN_OFF, LANE_OFF + H.LANE_DEPTH_OFF, LANE_OFF + H.LANE_IND_OFF):     # IND: lane L's EMA (Step 19)
         for shift in range(3):
             wr(LANE_OFF + H.LANE_CFG_OFF, 3)
             wr(FEED_OFF + H.FEED_COUNT_OFF, 12)
@@ -553,6 +555,18 @@ def market_probe():
         rd(MLANE + H.LANE_STATUS_OFF)
         rd(HLANE + H.LANE_ASK_OFF)
         rd(LANE_OFF + H.LANE_TIN_OFF)
+        rd(LANE_OFF + H.LANE_IND_OFF)
+    wr(LANE_OFF + H.LANE_IND_OFF, 1)                  # lane L's EMA k 3 -> 1 in the middle of the run (Step 19)
+    for _ in range(12):
+        rd(LANE_OFF + H.LANE_IND_OFF)
+    # k written on every edge for a while (1, 6, 1, 6...): some writes land on the very edge
+    # of an EMA update, which must still use the k from before that edge
+    p.extend(li(6, 1) + li(8, 6))
+    for j in range(48):
+        p.append(store("sw", 6 if j % 2 == 0 else 8, MMIO, LANE_OFF + H.LANE_IND_OFF))
+    for _ in range(4):
+        rd(LANE_OFF + H.LANE_IND_OFF)
+    wr(LANE_OFF + H.LANE_IND_OFF, 0x3)                # back to 3
     wr(MLANE + H.LANE_CFG_OFF, 4)                     # lane M switches stock in the middle (only M is emptied)
     wr(HLANE + H.LANE_SIGNAL_OFF, 1)
     wr(MLANE + H.LANE_SIGNAL_OFF, 2)
