@@ -8,6 +8,7 @@ cores since Step 15).
     python scripts/board_check.py --port COM5 --prog benchmarks --runs 2
     python scripts/board_check.py --port COM5 --prog tri_hello       # all three cores
     python scripts/board_check.py --port COM5 --prog lane_demo --runs 2   # three lanes trading
+    python scripts/board_check.py --port COM5 --prog lane_demo2 --runs 2  # software vs lane hardware
     python scripts/board_check.py --dry-run            # just print what the board should say
     python scripts/board_check.py --selftest           # test this script with a pretend board
 
@@ -348,6 +349,20 @@ def selftest():
                             timeout=0.5, quiet_s=0.3)
             good = ok == want
             print(f"{'ok  ' if good else 'FAIL'} lane_demo, {name}: check said {'pass' if ok else 'fail'}")
+            errors += not good
+    # software vs lane hardware (Step 23), two runs: core L's summary table wrong in run 2
+    if (VEC / "lane_demo2" / "h" / "exp_mmio.txt").exists():
+        texts, rx, wait = expected("lane_demo2")
+        tab = texts[0].index(b"hardware") + 20                # inside lane L's hardware row of the table
+        cases = [("2 runs, both right", [None, None], True),
+                 ("2 runs, core L's table wrong in run 2", [None, (0, tab)], False),
+                 ("2 runs, core H's rejects wrong in run 1", [(2, texts[2].index(b"rejected") - 2), None], False)]
+        for name, corrupt, want in cases:
+            boards = [FakeBoard(texts, rx, wait, c) for c in corrupt]
+            ok, _ = run_all(lambda k: boards[k], "lane_demo2", texts, rx, wait, runs=2, press_prompt=False,
+                            timeout=0.5, quiet_s=0.3)
+            good = ok == want
+            print(f"{'ok  ' if good else 'FAIL'} lane_demo2, {name}: check said {'pass' if ok else 'fail'}")
             errors += not good
     print("TEST PASSED" if errors == 0 else "TEST FAILED")
     return 1 if errors else 0
