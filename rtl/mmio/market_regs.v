@@ -53,9 +53,9 @@
 
 module market_regs #(
     parameter FEED_INIT = "",
-    parameter DEPTH_L   = 8,
-    parameter DEPTH_M   = 8,
-    parameter DEPTH_H   = 8
+    parameter DEPTH_L   = `LANE_L_DEPTH,   // 16 (Step 18)
+    parameter DEPTH_M   = `LANE_M_DEPTH,   // 8
+    parameter DEPTH_H   = `LANE_H_DEPTH
 ) (
     input  wire        clk,
     input  wire        rst,             // active high
