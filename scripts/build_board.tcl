@@ -3,6 +3,10 @@
 #
 #   vivado -mode batch -source scripts/build_board.tcl                       (board_check)
 #   vivado -mode batch -source scripts/build_board.tcl -tclargs smoke        (another program)
+#   vivado -mode batch -source scripts/build_board.tcl -tclargs lane_demo explore
+#       the same design with Vivado's harder-working place and route settings
+#       (only if a normal build misses timing: same chip, same cycle counts, but
+#       it takes longer; see docs/TIMING_LOG.md)
 #
 # The program is a folder in tb/vectors/core/ (imem.hex + dmem.hex), the same
 # images the simulations run. They are baked into the block RAMs of the bitstream.
@@ -31,6 +35,7 @@
 set root [file normalize [file join [file dirname [info script]] ..]]
 set prog board_check
 if {$argc > 0} { set prog [lindex $argv 0] }
+set explore [expr {$argc > 1 && [lindex $argv 1] eq "explore"}]
 set part xc7a100tcsg324-1
 
 set vec [file join $root tb vectors core $prog]
@@ -83,9 +88,16 @@ synth_design -top top_board -part $part \
     -include_dirs [list [file join $root rtl include] [file join $root rtl core] $out] \
     -verilog_define BOARD_BUILD
 opt_design
-place_design
-phys_opt_design
-route_design
+if {$explore} {
+    place_design -directive ExtraTimingOpt
+    phys_opt_design -directive AggressiveExplore
+    route_design -directive Explore
+    phys_opt_design -directive AggressiveExplore
+} else {
+    place_design
+    phys_opt_design
+    route_design
+}
 
 # ---------------- reports ----------------
 report_timing_summary -max_paths 10 -file [file join $out timing.rpt]
@@ -106,7 +118,7 @@ set n_latch  [llength [get_cells -hier -quiet -filter {REF_NAME =~ LD*}]]
 
 set ok 1
 set lines {}
-lappend lines "program        $prog ($n_cores core(s))"
+lappend lines "program        $prog ($n_cores core(s))[expr {$explore ? ", explore settings" : ""}]"
 lappend lines "clock          50 MHz (20 ns)"
 if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must be >= 0)" } else {
     lappend lines "timing  FAIL   WNS = $wns ns: the design is too slow for 50 MHz"; set ok 0 }
