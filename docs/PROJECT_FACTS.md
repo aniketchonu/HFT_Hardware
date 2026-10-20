@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 23 done: `lane_demo2`, the three lanes in software and then on the lane hardware, side by side (lane M 152 -> 48 cycles per decision on average). 51 tests pass. Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board. Phase 2 (Steps 18-24): Step 24 (board run) is next.
+Last updated: Step 24 done: Phase 2 on the board. `lane_demo2`, `lane_demo` and `tri_hello` print exactly what the model says, 2 runs each; three cores with all the lane hardware meet 50 MHz (WNS +0.144 ns). 51 tests pass. Phase 0 (Steps 0-11), Phase 1 (Steps 12-17) and Phase 2 (Steps 18-24) are complete and ran on the board. Phase 3 (different cores) is next.
 
 ---
 
@@ -101,7 +101,7 @@ Step numbers carry on from Phase 1. The board is used at the end (Step 24) only.
 | 21 | lane H: jump detector: flag in a register + cool-down in hardware (lane H ignores its decisions for N book changes after a jump) | done (48 tests): `rtl/lanes/jump_unit.v` in `market_regs` (step = \|bid + ask - previous\|, step > T = a jump, cool-down N book changes, SIGNAL of lane H ignored while cooling; T 40, N 0 after reset), `model/jump_model.py`, `tb_jump_unit`, market_regs M3 / M9 / M10, market_probe writes lane H decisions during and outside cool-downs |
 | 22 | risk checks on decisions: position limit (L, M); H: position, order size, price band, rate limit, kill switch in 1 cycle; limits in RISK (+0x30); SIGNAL = side + qty + price | done (50 tests): `rtl/lanes/risk_check.v` per lane in `market_regs` (FULL on lane H), new lane registers REJ (+0x2C), RATE (+0x34), POS (+0x38), every limit 0 = off after reset; `model/risk_model.py` (exact token bucket timing), `tb_risk_check` (both versions), market_regs M11, market_probe orders breaking each rule |
 | 23 | `lane_demo2`: the three strategies on the lane hardware, side by side with the software numbers | done (51 tests): `sw/programs/lane_demo2` plays the feed twice (round 1 software, round 2 the lane units + risk checks), `model/lane_demo2_ref.py`; in tb_soc, tb_top_board (twice) and the board_check self-test. Cycles per decision (average): L 63 -> 44, M 152 -> 48, H 66 -> 51 |
-| 24 | Vivado build + board run (end of Phase 2) | |
+| 24 | Vivado build + board run (end of Phase 2) | done: three cores + all lane hardware at 50 MHz (WNS +0.144 ns, WHS +0.048 ns, 18,422 LUTs, 9,592 FFs, 22 RAMB36, 37 DSP48, 0 latches); `lane_demo2` (1,504 bytes), `lane_demo` (1,055) and `tri_hello` (429) PASSED on the board, 2 runs each; fixed a bug in `build_board.tcl` (a file handle reused) that stopped every build since the last change of Step 17. **Phase 2 complete** |
 
 Phase 2 decisions (asked at the start of Phase 2): the cores read the new hardware through lane registers
 (IND), custom instructions stay in Phase 3; core H has no interrupt in Phase 2, so the jump detector
@@ -303,6 +303,17 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   (Phase 3) will use 8 per core.
 - **Model edge case (not used by programs):** a stop written on the very edge the feed would finish:
   the hardware does not set done, the model says done.
+- **Step 24 results (Phase 2 done):** Vivado 2025.2, `build_board.tcl`, three cores with the lane hardware
+  (`lane_demo2`, `lane_demo`, `tri_hello`, the same numbers for all three builds): **WNS +0.144 ns,
+  WHS +0.048 ns, 50 MHz met**, 22 RAMB36, 37 DSP48, 18,422 LUTs, 9,592 FFs, 909 LUT-RAM cells, 0 latches.
+  Worst path: core H's D-BRAM read (`c[2].u_dmem/mem_reg_3`) -> multiplier ->
+  `EX_MEM_inst/MEM_ALU_Result_reg[21]`, the core's own path as in Phases 0 and 1; the risk checks and the
+  lane units are not the slowest path. Board: `lane_demo2` PASSED (1,504 bytes, cores L/M/H, 2 runs
+  identical, core L's software vs hardware table = the model), `lane_demo` PASSED (1,055 bytes),
+  `tri_hello` PASSED (429 bytes). `book_demo` not run again (covered in simulation).
+- **Board runs from Ubuntu (Step 24):** Windows Vivado is run from a copy of the repository on `C:`;
+  `board_check.py` needs a Windows Python with pyserial and waits only 30 s for the reset button,
+  so the build / program / check commands are run one at a time.
 - **Phase 2:** nothing holds a lane yet (the `hold` input of `market_lanes` is 0). If lane hardware
   ever needs the book to stand still, it uses `hold`; the queue then fills and the feed waits.
 
