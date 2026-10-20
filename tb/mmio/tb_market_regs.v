@@ -48,6 +48,10 @@
 //      ends cooling with the Python state; a decision then is ignored (no stamp,
 //      SIGNAL kept); changing N doesn't end a running cool-down; CFG ends it and
 //      decisions are taken again
+//   M11 (Step 22) risk checks on a real book: lane L's position limit both ways (a
+//      reject isn't stored, is counted, gives its reason; lane L keeps only RISK [7:0]);
+//      lane H's size, band (price from BID / ASK) and rate (token bucket) rules, the
+//      price 0 = best price; RATE of lane M reads 0; START resets positions and rejects
 // M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
@@ -84,6 +88,7 @@ module tb_market_regs;
     integer errors = 0, i, l, r, efd, n_lines, s;
     reg [8*512-1:0] vec_dir, fname;
     reg [31:0] v, w, lo;
+    reg [15:0] midp;
 
     function [31:0] LANE(input integer lane);
         LANE = 32'hF000_0100 + 32'h100 * lane;
@@ -251,8 +256,8 @@ module tb_market_regs;
             wr(LANE(l) + 32'h3C, 32'd7);
             rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL 7 not ignored");
             rd(LANE(l) + 32'h28, v); if (v !== w) fail("M2 SIGNAL 7 stamped TOUT");
-            wr(LANE(l) + 32'h3C, 32'h0101_0101);
-            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL with high bits set not ignored");
+            wr(LANE(l) + 32'h3C, 32'h0101_0105);           // [7:2] not 0: not a decision (Step 22)
+            rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL with [7:2] set not ignored");
         end
         if (n_stamp_out != 1) fail("M2 stamp_out must be lane L's decisions only");
         for (l = 0; l < 3; l = l + 1) begin
@@ -475,6 +480,48 @@ module tb_market_regs;
         rd(LANE(2) + 32'h10, v); if (v !== 0) fail("M10 CFG did not empty lane H's detector");
         wr(LANE(2) + 32'h3C, (w == 1) ? 2 : 1);
         rd(LANE(2) + 32'h3C, v); if (v !== ((w == 1) ? 2 : 1)) fail("M10 a decision after the cool-down was ignored");
+
+        // ---- M11: risk checks (Step 22) ----
+        owner_done = 3'b110;
+        wr(FEED + 4, 1024); wr(FEED + 0, 1);
+        v = 0;
+        while (!v[1]) rd(FEED + 8, v);
+        // lane L: position limit 2
+        wr(LANE(0) + 32'h30, 32'hFFFF_FF02);
+        rd(LANE(0) + 32'h30, v); if (v !== 32'h2) fail("M11 lane L keeps more than RISK [7:0]");
+        rd(LANE(0) + 32'h3C, w);
+        wr(LANE(0) + 32'h3C, {16'd0, 8'd3, 8'd1});                   // buy 3: over the limit
+        rd(LANE(0) + 32'h3C, v); if (v !== w) fail("M11 a rejected decision was stored");
+        rd(LANE(0) + 32'h38, v); if (v !== {16'd1, 16'd0}) fail("M11 reject not counted / position moved");
+        rd(LANE(0) + 32'h2C, v); if (v !== 32'h1) fail("M11 reason not 'position'");
+        wr(LANE(0) + 32'h3C, {16'd0, 8'd2, 8'd1});                   // buy 2: taken
+        rd(LANE(0) + 32'h3C, v); if (v !== {16'd0, 8'd2, 8'd1}) fail("M11 an accepted decision wasn't stored");
+        rd(LANE(0) + 32'h38, v); if (v !== {16'd1, 16'd2}) fail("M11 position not 2");
+        wr(LANE(0) + 32'h3C, {16'd0, 8'd5, 8'd2});                   // sell 5: -3, over the limit
+        rd(LANE(0) + 32'h38, v); if (v !== {16'd2, 16'd2}) fail("M11 the limit on the short side");
+        wr(LANE(0) + 32'h3C, {16'd0, 8'd4, 8'd2});                   // sell 4: -2, taken
+        rd(LANE(0) + 32'h38, v); if (v !== {16'd2, 16'hFFFE}) fail("M11 position not -2");
+        // lane H: size 3, band 5 around its middle price, 1 token every 200 cycles
+        rd(LANE(2) + 32'h04, e_total); rd(LANE(2) + 32'h08, line);  // bid, ask (reuse two integers)
+        if (e_total == 0 || line == 0) fail("M11 lane H's book is empty, can't test the band");
+        midp = (e_total + line) / 2;
+        wr(LANE(2) + 32'h30, {16'd5, 8'd3, 8'd0});
+        wr(LANE(2) + 32'h34, {16'd200, 16'd1});
+        rd(LANE(2) + 32'h34, v); if (v !== {16'd200, 16'd1}) fail("M11 RATE read back");
+        rd(LANE(1) + 32'h34, v); if (v !== 0) fail("M11 lane M has a RATE");
+        wr(LANE(2) + 32'h3C, {16'd0, 8'd4, 8'd1});                   // qty 4 > 3
+        rd(LANE(2) + 32'h2C, v); if (v !== 32'h2) fail("M11 lane H size rule");
+        wr(LANE(2) + 32'h3C, {midp + 16'd6, 8'd1, 8'd1});   // 6 above the middle (rounded down)
+        rd(LANE(2) + 32'h2C, v); if (v[2] !== 1'b1) fail("M11 lane H band rule");
+        wr(LANE(2) + 32'h3C, {midp, 8'd1, 8'd1});    // at the middle: taken, uses the token
+        rd(LANE(2) + 32'h38, v); if (v[15:0] !== 16'd1) fail("M11 lane H decision at the middle not taken");
+        wr(LANE(2) + 32'h3C, {midp, 8'd1, 8'd2});    // no token left
+        rd(LANE(2) + 32'h2C, v); if (v !== 32'h8) fail("M11 lane H rate rule");
+        rd(LANE(2) + 32'h38, v); if (v !== {16'd3, 16'd1}) fail("M11 lane H rejects / position");
+        wr(FEED + 4, 0); wr(FEED + 0, 1);                              // START: back to 0
+        rd(LANE(0) + 32'h38, v); if (v !== 0) fail("M11 START did not reset lane L's position");
+        rd(LANE(2) + 32'h38, v); if (v !== 0) fail("M11 START did not reset lane H's position");
+        rd(LANE(2) + 32'h30, v); if (v !== {16'd5, 8'd3, 8'd0}) fail("M11 START changed the limits");
 
         $display("%0d errors", errors);
         if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table, ownership, KILL, EMA");
