@@ -1,6 +1,6 @@
 // ============================================================================
 // tb_market_regs.v - tests rtl/mmio/market_regs.v: the feed unit, the class table
-//                    and the three lanes as the core sees them, through the MMIO bus
+//                    and the three lanes as the cores see them, through their MMIO buses
 //
 // WHY: the core only ever sees the trading hardware through these registers. A
 // wrong address, a lane answering for another lane, a STATUS bit that clears at
@@ -31,6 +31,12 @@
 //      read: no clear); a change in the very cycle of the read wins
 //   M5 START empties all three books; CFG of one lane empties only that book
 //   M6 class table: write / read back both words; IGN and +C can't be written
+//   M7 (Step 15, three cores) who may use what: core M / H only their own lane and the
+//      feed STATUS; core L can't touch lane M / H while that core runs (no hit, reads
+//      0, writes ignored) and can once it has finished; each core's read data goes to
+//      that core only; lane i's stamps use core i's counter
+//   M8 KILL: SIGNAL writes ignored (no stamp, value kept) while it is set
+// M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
 // Pass: prints "TEST PASSED"
@@ -44,14 +50,22 @@ module tb_market_regs;
     reg clk = 0;
     always #(T/2) clk = ~clk;
 
-    reg         rst = 1, en = 0, wen = 0, ren = 0, rd_strobe = 0;
+    reg         rst = 1, en = 0, wen = 0, ren = 0, rd_strobe = 0;     // core L's bus
     reg  [31:0] addr = 0, wdata = 0, cycle = 0;
-    wire [31:0] rdata;
-    wire        hit, stamp_in, stamp_out;
+    reg  [2:0]  en12 = 0, wen12 = 0, ren12 = 0, stb12 = 0;           // cores M ([1]) and H ([2])
+    reg  [31:0] addr1 = 0, addr2 = 0, wdata1 = 0, wdata2 = 0;
+    reg  [2:0]  owner_done = 3'b110;
+    reg         kill = 0;
+    wire [95:0] rd_all;
+    wire [2:0]  hit_all, st_in, st_out;
+    wire [31:0] rdata = rd_all[31:0];
+    wire        hit = hit_all[0], stamp_in = st_in[0], stamp_out = st_out[0];
 
-    market_regs dut (.clk(clk), .rst(rst), .en(en), .wen(wen), .ren(ren),
-        .rd_strobe(rd_strobe), .addr(addr), .wdata(wdata), .rdata(rdata), .hit(hit),
-        .cycle(cycle), .stamp_in(stamp_in), .stamp_out(stamp_out));
+    market_regs dut (.clk(clk), .rst(rst),
+        .en({en12[2], en12[1], en}), .wen({wen12[2], wen12[1], wen}), .ren({ren12[2], ren12[1], ren}),
+        .rd_strobe({stb12[2], stb12[1], rd_strobe}), .addr({addr2, addr1, addr}), .wdata({wdata2, wdata1, wdata}),
+        .rdata(rd_all), .hit(hit_all), .owner_done(owner_done), .kill(kill),
+        .cycle({cycle + 32'h2000_0000, cycle + 32'h1000_0000, cycle}), .stamp_in(st_in), .stamp_out(st_out));
 
     always @(posedge clk) cycle <= cycle + 1;
 
@@ -96,7 +110,7 @@ module tb_market_regs;
         if (stamp_in) n_stamp_in = n_stamp_in + 1;
         if (stamp_out) n_stamp_out = n_stamp_out + 1;
         for (s = 0; s < 3; s = s + 1)
-            if (upd[s]) begin n_chg[s] = n_chg[s] + 1; last_chg[s] = cycle; end
+            if (upd[s]) begin n_chg[s] = n_chg[s] + 1; last_chg[s] = cycle + 32'h1000_0000 * s; end
     end
 
     // one clock edge with lane `lane`'s book `updated` high (as if a message of its
@@ -193,7 +207,7 @@ module tb_market_regs;
         end
         n_stamp_out = 0;
         for (l = 0; l < 3; l = l + 1) begin
-            @(negedge clk); en = 1; wen = 1; addr = LANE(l) + 32'h3C; wdata = 2 - (l % 2); w = cycle;
+            @(negedge clk); en = 1; wen = 1; addr = LANE(l) + 32'h3C; wdata = 2 - (l % 2); w = cycle + 32'h1000_0000 * l;
             @(negedge clk); en = 0; wen = 0;
             rd(LANE(l) + 32'h3C, v); if (v !== 2 - (l % 2)) fail("M2 SIGNAL not kept");
             rd(LANE(l) + 32'h28, v); if (v !== w) fail("M2 TOUT not the cycle of the SIGNAL write");
@@ -303,6 +317,60 @@ module tb_market_regs;
         rd(CLS + 4, v); if (v !== 32'h9ABC_DEF0) fail("M6 CLS_HI read back");
         rd(CLS + 12, v); if (v !== 0) fail("M6 +C reads 0");
         rd(CLS + 8, v); if (v == 32'h5555_5555) fail("M6 IGN can be written");
+
+        // ---- M7: three cores ----
+        owner_done = 3'b000;                                  // cores M and H run
+        // core L can't use lane M now
+        @(negedge clk); en = 1; ren = 1; addr = LANE(1) + 32'h20;
+        #1 if (hit !== 1'b0 || rdata !== 0) fail("M7 core L reads lane M while core M runs");
+        @(negedge clk); en = 0; ren = 0;
+        wr(LANE(1) + 32'h20, 9);
+        // core M: its lane, the feed STATUS, nothing else
+        @(negedge clk); en12[1] = 1; ren12[1] = 1; addr1 = LANE(1) + 32'h20;
+        #1 if (hit_all[1] !== 1'b1 || rd_all[63:32] !== 32'd4) fail("M7 core M can't read its lane (or core L's write got through)");
+        if (rdata !== 0 || rd_all[95:64] !== 0) fail("M7 core M's read data reached another core");
+        addr1 = FEED + 8;
+        #1 if (hit_all[1] !== 1'b1 || rd_all[33] !== 1'b1) fail("M7 core M can't read the feed STATUS");
+        addr1 = FEED + 4;
+        #1 if (hit_all[1] !== 1'b0 || rd_all[63:32] !== 0) fail("M7 core M reads the feed COUNT");
+        addr1 = CLS;
+        #1 if (hit_all[1] !== 1'b0 || rd_all[63:32] !== 0) fail("M7 core M reads the class table");
+        addr1 = LANE(2) + 32'h20;
+        #1 if (hit_all[1] !== 1'b0 || rd_all[63:32] !== 0) fail("M7 core M reads lane H");
+        addr1 = LANE(0) + 32'h20;
+        #1 if (hit_all[1] !== 1'b0 || rd_all[63:32] !== 0) fail("M7 core M reads lane L");
+        @(negedge clk); en12 = 0; ren12 = 0;
+        // core M's writes: its CFG yes, START no
+        @(negedge clk); en12[1] = 1; wen12[1] = 1; addr1 = LANE(1) + 32'h20; wdata1 = 7;
+        @(negedge clk); addr1 = FEED + 0; wdata1 = 1;
+        @(negedge clk); en12 = 0; wen12 = 0;
+        rd(FEED + 8, v); if (v[1:0] !== 2'b10) fail("M7 core M could start the feed");
+        rd(LANE(0) + 32'h00, v); if (v[15:8] == 0) fail("M7 a START from core M emptied lane L");
+        owner_done = 3'b010;                                  // core M has finished: core L takes lane M
+        rd(LANE(1) + 32'h20, v); if (v !== 32'd7) fail("M7 core L can't use lane M after core M finished");
+        // a STATUS read by core H clears lane H's bit only, and core H's SIGNAL stamps its own counter
+        @(negedge clk); pulse_updated_now(2);
+        @(negedge clk); pulse_updated_now(0);
+        @(negedge clk); en12[2] = 1; ren12[2] = 1; stb12[2] = 1; addr2 = LANE(2);
+        #1 if (rd_all[64] !== 1'b1) fail("M7 core H doesn't see its STATUS bit");
+        @(negedge clk); en12 = 0; ren12 = 0; stb12 = 0;
+        rd(LANE(0) + 32'h00, v); if (v[0] !== 1'b1) fail("M7 core H's STATUS read cleared lane L");
+        n_stamp_out = 0;
+        @(negedge clk); en12[2] = 1; wen12[2] = 1; addr2 = LANE(2) + 32'h3C; wdata2 = 1; w = cycle + 32'h2000_0000;
+        #1 if (st_out !== 3'b100) fail("M7 lane H's decision must stamp only lane H");
+        @(negedge clk); en12 = 0; wen12 = 0;
+        @(negedge clk); en12[2] = 1; ren12[2] = 1; addr2 = LANE(2) + 32'h28;
+        #1 if (rd_all[95:64] !== w) fail("M7 lane H's TOUT is not core H's counter");
+        @(negedge clk); en12 = 0; ren12 = 0;
+        // ---- M8: KILL ----
+        kill = 1;
+        @(negedge clk); en12[2] = 1; wen12[2] = 1; addr2 = LANE(2) + 32'h3C; wdata2 = 2;
+        #1 if (st_out !== 3'b000) fail("M8 a decision was stamped under KILL");
+        @(negedge clk); en12 = 0; wen12 = 0;
+        @(negedge clk); en12[2] = 1; ren12[2] = 1; addr2 = LANE(2) + 32'h3C;
+        #1 if (rd_all[95:64] !== 32'd1) fail("M8 SIGNAL changed under KILL");
+        @(negedge clk); en12 = 0; ren12 = 0;
+        kill = 0;
 
         $display("%0d errors", errors);
         if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table");
