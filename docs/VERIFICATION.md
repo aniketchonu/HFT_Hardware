@@ -87,6 +87,7 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_market_model` | `model/tests/test_market_model.py` | The cycle-exact market model on hand-worked timing (three lanes since Step 13): when a message shows in its lane's book (START + 4 + i), each lane gets its stocks, ignored stocks counted, the class looked up at the hand-over, done and drop counts, STATUS bit0 per lane (a change on the read's edge wins), TIN per lane with a counter restart, TOUT, stop (the hand-over on the stop edge is lost), restart, CFG empties one lane only, COUNT 0 |
 | `py_book_demo_ref` | `model/book_demo_ref.py --check` | book_demo's expected book (`book_exp.h`) is up to date with the demo feed and the Python models |
 | `py_lanes_check_ref` | `model/lanes_check_ref.py --check` | lanes_check's expected books (`lanes_exp.h`) are up to date with the demo feed and the lanes model |
+| `py_lane_demo_ref` | `model/lane_demo_ref.py --check` | lane_demo's expected books (`lane_exp.h`) are up to date with the demo feed and the lanes model |
 | `py_multi_iss` | `model/tests/test_multi_iss.py` | The three-core model on hand-worked programs: no shared access = same as one core, two at once (H first, L one cycle later), all three every cycle (H, L, M, ... one access per cycle), a load sees an earlier store, a store with a divide behind it asks 33 cycles later, cycles = alone + cycles waited |
 | `arbiter3` | `tb/mem/tb_arbiter3.v` | The arbiter against a model every cycle: every request pattern, two and three cores asking every cycle (they take turns), 60,000 random cycles, one grant per cycle, never more than 2 waiting cycles in a row, reset |
 | `tri_core` | `tb/top/tb_tri_core.v` | Three real cores, each with its own I-BRAM and D-BRAM, sharing `shared_ram.v`: 13 cases (all three on one word, back-to-back stores from all three, message passing by polling, stores with divides behind them, 8 random) against `multi_iss.py`: each core's exit cycle and number of waiting cycles exact, registers, all three D-BRAMs, the shared RAM; one grant per cycle, no write while frozen, one read strobe per load, never more than 2 waiting cycles |
@@ -101,9 +102,9 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
 | `core_bench` | `tb/core/tb_core.v` + `SUITE=bench` | the 5 C benchmarks (add, sub, sort, fib, xor) and the C library on the core: registers, all of D-BRAM, every UART byte (including the printed cycle counts) and the exact total cycle count (C8) |
 | `py_bench_ref` | `model/tests/test_bench_ref.py` | the Python reference on hand-worked cases; `bench_data.c/.h` up to date; the benchmark program's output (saved program, and a fresh build from the C source if a compiler is there) has exactly Python's answers, all PASS, and a `printf` line identical to Python's `%` formatting |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: three cores + BRAMs + real UART merger, counters, SYS, market, mailbox, shared RAM), watching only the pins: every piece on the TX pin well formed, each core's text put back together matches its model byte for byte; `tri_hello` on all three cores (mailbox ring, shared RAM, a lane each, KILL); the rest on core L alone: 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT |
-| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once) |
-| `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2 |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: three cores + BRAMs + real UART merger, counters, SYS, market, mailbox, shared RAM), watching only the pins: every piece on the TX pin well formed, each core's text put back together matches its model byte for byte; `tri_hello` on all three cores (mailbox ring, shared RAM, a lane each, KILL); `lane_demo` on all three cores (each core trades its own lane, every count and latency printed must match); the rest on core L alone: 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT |
+| `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once), and `tri_hello` and `lane_demo` twice on all three cores |
+| `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2; for `tri_hello`, fails when one core's text is wrong or missing; for `lane_demo` with `--runs 2`, fails when one core's numbers are wrong in either run |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
@@ -382,7 +383,7 @@ Mutation check (Step 15), each one fails at least one test:
 | merger: no flush of a quiet partial line | uart_merger, soc |
 | merger: always core L first | uart_merger |
 | merger: idle while its piece is still being sent | uart_merger, soc |
-| merger: '' not added | uart_merger |
+| merger: '\r' not added | uart_merger |
 | mailbox: a load without rd_strobe clears | mailbox3 |
 | mailbox: the read's clear wins over a send | mailbox3 |
 | mailbox: KILL not kept | mailbox3 |
@@ -396,6 +397,17 @@ Mutation check (Step 15), each one fails at least one test:
 | model: writes of an edge before its reads | py_multi_iss |
 | model: anybody may use any market register | py_market_model |
 | model: mailbox send to itself kept | py_multi_iss |
+
+Mutation check (Step 16), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| lane_exp.h out of date | py_lane_demo_ref |
+| shared RAM: core H's stores lost | soc |
+| market: a SELL decision ignored | market_regs, soc |
+| board_check: only core L's text compared | py_board_check |
+| model: news from core H not shown in STATUS | soc |
+
 ## Adding a test
 
 1. Write `tb/<area>/tb_<module>.v` following the rules above (copy `tb_uart_loopback.v` as a template).
