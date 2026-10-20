@@ -3,8 +3,9 @@
 //
 // Takes the parsed messages from feed_unit (rtl/feed/) and keeps the best DEPTH
 // price levels on each side for ONE symbol (sym_sel). Messages of other symbols
-// are accepted and ignored. DEPTH is a parameter: 8 for Phase 0; the three lanes
-// use 16 / 8 / 4 later.
+// are accepted and ignored. DEPTH is a parameter: 8 in Phases 0 and 1; since Step 18
+// the three lanes use 16 / 8 / 4 (LANE_L/M/H_DEPTH in mmio_map.vh). A level read
+// past DEPTH gives 0.
 //
 //   bids (book_side, IS_BID=1)  highest price first
 //   asks (book_side, IS_BID=0)  lowest price first
