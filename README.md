@@ -122,3 +122,12 @@ Phase 1 (three lanes, each with its own queue, order book and core):
 - [x] Step 15: three cores in the system, each with its own memories, devices and lane; mailbox with KILL; the output merger puts their text on one UART in whole lines tagged "L: ", "M: ", "H: "; `tri_hello` runs on all three
 - [x] Step 16: three-lane trading demo: `lane_demo`, each core trades its own lane with its own strategy (mean reversion, momentum, wide spread), all at once; every number printed matches the model
 - [x] Step 17: on the board: `lane_demo`, `tri_hello` and `book_demo` print exactly what the model says, byte for byte, 2 runs each; the three-core system meets 50 MHz (WNS +0.146 ns, 16,042 LUTs, 22 block RAMs). **Phase 1 complete**
+
+Phase 2 (each lane gets hardware for its own strategy):
+- [x] Step 18: book depths per lane: L 16 levels, M 8, H 4
+- [ ] Step 19: lane L: EMA unit (running average in hardware)
+- [ ] Step 20: lane M: price history + multiply-accumulate + slope
+- [ ] Step 21: lane H: jump detector with a hardware cool-down
+- [ ] Step 22: risk checks on every decision (5 rules on lane H)
+- [ ] Step 23: `lane_demo2`, the strategies on the new hardware vs the software numbers
+- [ ] Step 24: on the board
