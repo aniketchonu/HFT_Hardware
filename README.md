@@ -23,7 +23,7 @@ tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h)
-sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -120,5 +120,5 @@ Phase 1 (three lanes, each with its own queue, order book and core):
 - [x] Step 13: the class table and all three lanes on the core's bus (each lane: its book's registers, its own time stamps); `lanes_check`: one core watching three lanes, all three books checked against Python
 - [x] Step 14: memory for three cores (each its own program and data memory) and a 1 KB shared RAM behind a 3-way arbiter; three real cores checked against a lockstep model, to the exact cycle
 - [x] Step 15: three cores in the system, each with its own memories, devices and lane; mailbox with KILL; the output merger puts their text on one UART in whole lines tagged "L: ", "M: ", "H: "; `tri_hello` runs on all three
-- [ ] Step 16: three-lane trading demo
+- [x] Step 16: three-lane trading demo: `lane_demo`, each core trades its own lane with its own strategy (mean reversion, momentum, wide spread), all at once; every number printed matches the model
 - [ ] Step 17: on the board
