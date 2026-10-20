@@ -36,6 +36,9 @@ system nothing holds a lane, so the queues never fill and this is exact:
       (W + 5 + i), from the book as it is after W + 4 + i, with k as it is after edge
       W + 4 + i; emptied together with the book (the empty wins over an update on that
       edge). IND written on edge W: k from edge W on (an update on W still uses the old k)
+    lane M's history + slope (Step 20, mom_model.py): a new price goes in on the same
+      edge as STATUS bit0 / TIN; the unit is then stepped edge by edge (mom_model.Mom),
+      emptied together with the book
 Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
 counter TIN / TOUT registers (0xF000_0048 / 4C).
 Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
@@ -52,6 +55,7 @@ import hw_defs as H                                        # noqa: E402
 from book_model import Book                                # noqa: E402
 from feed_model import FEED_DEPTH, parse                   # noqa: E402
 from ema_model import K_RESET, ema_step, ind_value       # noqa: E402
+import mom_model                                          # noqa: E402
 
 STORE_EDGE = 4          # same as the cycle counter's CYCLE_CLEAR_OFFSET (rv32im_iss.py)
 LOAD_EDGE = 3           # = CYCLE_READ_OFFSET + 1
@@ -100,6 +104,10 @@ class Market:
         self.tin_events = [[], [], []]    # (edge TIN is written, value)
         self.ema_events = [(-1, 0, False)]   # lane L's EMA: (edge, avg, valid) from that edge on
         self.ema_k = [(-1, K_RESET)]         # (edge, k) from that edge on
+        self.mom = mom_model.Mom()           # lane M's unit, stepped up to edge mom_at
+        self.mom_at = -1
+        self.mom_samples = {}                # edge -> (bid, ask) of a new price on that edge
+        self.mom_clears = set()              # edges lane M's book (and the unit) is emptied on
 
     # ---- helpers ----
     def k_at(self, e):
@@ -110,6 +118,19 @@ class Market:
         """lane L's IND as a load sampling at edge s sees it"""
         _, avg, valid = [ev for ev in self.ema_events if ev[0] <= s - 1][-1]
         return ind_value(avg, valid, self.k_at(s - 1))
+
+    def mom_to(self, e):
+        """step lane M's unit through every edge up to e (skipping quiet stretches)"""
+        while self.mom_at < e:
+            if not self.mom.busy:
+                nxt = [x for x in list(self.mom_samples) + list(self.mom_clears) if self.mom_at < x <= e]
+                if not nxt:
+                    self.mom_at = e
+                    break
+                self.mom_at = min(nxt) - 1
+            self.mom_at += 1
+            x = self.mom_samples.get(self.mom_at)
+            self.mom.edge(self.mom_at in self.mom_clears, x is not None, *(x or (0, 0)))
 
     def table_at(self, e):
         """(CLS_LO, CLS_HI) as they are after edge e"""
@@ -156,6 +177,9 @@ class Market:
                     _, avg, valid = self.ema_events[-1]
                     avg, valid = ema_step(avg, valid, bp, ap, self.k_at(e))
                     self.ema_events.append((e + 1, avg, valid))
+                if lane == 1:
+                    bp, _, ap, _ = self.books[1].best()
+                    self.mom_samples[e + 1] = (bp, ap)
         if self.applied_to is None or upto > self.applied_to:
             self.applied_to = upto
 
@@ -168,6 +192,8 @@ class Market:
         self.changed_clear[lane] = t
         if lane == 0:                       # the EMA is emptied too; an update on t is lost
             self.ema_events = [ev for ev in self.ema_events if ev[0] < t] + [(t, 0, False)]
+        if lane == 1:                       # lane M's history too (the clear wins on t)
+            self.mom_clears.add(t)
 
     def _changed_at(self, lane, s):
         """STATUS bit0 of a lane as a load sampling at edge s sees it"""
@@ -305,7 +331,13 @@ class Market:
         if off == H.LANE_CFG_OFF:
             return self.syms[lane]
         if off == H.LANE_IND_OFF:
-            return self.ind_at(s) if lane == 0 else 0
+            if lane == 0:
+                return self.ind_at(s)
+            if lane == 1:
+                self.mom_to(s - 1)
+                m = self.mom
+                return mom_model.ind_value(m.slope, m.count, m.busy, m.valid)
+            return 0
         if off == H.LANE_TIN_OFF:
             return self.t_in(lane, s)
         if off == H.LANE_TOUT_OFF:
