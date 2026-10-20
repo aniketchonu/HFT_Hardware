@@ -153,3 +153,28 @@ The worst path is still the core's own load -> forwarding -> multiplier -> EX/ME
 new hardware (price compares in the book, the market register read mux) has more slack than
 that, so adding it didn't hurt; the small gain is just a different placement. The margin is
 still thin, so the T1 advice stands: watch WNS after every build in Phase 1.
+
+---
+
+## Step 17 check: three cores (end of Phase 1)
+
+**Status:** OK, no new failure (no T2)
+**Build:** Step 17, `build_board.tcl -tclargs lane_demo` / `tri_hello` / `book_demo`, Vivado 2025.2
+
+| | Step 11 (1 core, Phase 0) | Step 17, 1 core (`book_demo`) | Step 17, 3 cores (`lane_demo`) |
+|---|---|---|---|
+| WNS | +0.364 ns | +0.176 ns | **+0.146 ns** |
+| WHS (hold) | +0.144 ns | +0.078 ns | +0.060 ns |
+| LUTs / FFs | 4,939 / 2,871 | 9,699 / 4,429 | 16,042 / 8,630 |
+| RAMB36 / DSP48 / latches | 10 / 12 / 0 | 10 / 12 / 0 | 22 / 36 / 0 |
+| worst path | `u_dmem/mem_reg_2` -> `MEM_ALU_Result_reg[3]/D` | `c[0].u_dmem/mem_reg_1` -> `c[0].cpu/EX_MEM_inst/MEM_ALU_Result_reg[25]/D` | the same |
+
+The worst path is still core L's own load -> forwarding -> multiplier -> EX/MEM register, in all
+three builds. The new Phase 1 logic (classifier and queues, three-port market registers, the
+arbiter's freeze, the mailbox, the output merger) has more slack than that path. The margin went
+down from +0.36 to +0.15 ns because the chip is fuller and the core's cells sit further apart, not
+because of a new slow path. The `explore` build option was not needed.
+
+**For Phase 2:** the margin is now 0.15 ns. New lane hardware should keep its own paths short (a
+register between the lane unit and the bus read mux costs a cycle but no timing). If a build goes
+negative: first `-tclargs <prog> explore`; then the T1 options (MUL in 2 cycles; 40 MHz).

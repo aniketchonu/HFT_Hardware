@@ -187,6 +187,25 @@ Vivado 2025.2, Nexys A7-100T, 50 MHz:
 Build of the full system (`book_demo`): WNS +0.364 ns, WHS +0.144 ns, 10 RAMB36, 12 DSP48,
 4,939 LUTs, 2,871 flip-flops, 0 latches.
 
+## Results on our board (Step 17, end of Phase 1)
+
+Vivado 2025.2, Nexys A7-100T, 50 MHz, three cores:
+
+| Program | Cores | Board output | Bytes |
+|---|---|---|---|
+| `lane_demo` | L, M, H | each core's text same as the model, both runs identical | 1,056 |
+| `tri_hello` | L, M, H | each core's text same as the model, both runs identical | 429 |
+| `book_demo` | L | same as the model (the Step 13 numbers), both runs identical | 726 |
+
+| Build | WNS | WHS | LUTs | FFs | RAMB36 | DSP48 |
+|---|---|---|---|---|---|---|
+| 3 cores (`lane_demo`, `tri_hello`) | +0.146 ns | +0.060 ns | 16,042 | 8,630 | 22 | 36 |
+| 1 core (`book_demo`) | +0.176 ns | +0.078 ns | 9,699 | 4,429 | 10 | 12 |
+
+0 latches in every build. 22 block RAMs, not 26: all three cores run the same program, and Vivado
+put two of the identical program memories into the same block RAMs (one core on each port). The
+build summary knows about this and says `BRAM OK`.
+
 ## Running from Ubuntu (WSL) on Windows
 
 Windows Vivado has no `vivado.exe` on the WSL path; its launcher is `vivado.bat`, which has to

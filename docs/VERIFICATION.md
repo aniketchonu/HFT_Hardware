@@ -58,6 +58,7 @@ The golden models have their own tests too, because a wrong model would make us 
 - **Timing closure.** A design can simulate perfectly and still fail at 50 MHz. Check Vivado's timing report after every synthesis: WNS must be ≥ 0.
 - **Pin assignments.** Checked on the board: `scripts/board_check.py` (Step 6b, see [`BOARD.md`](BOARD.md)).
 - **Board results (Step 11).** `board_check`, `benchmarks` and `book_demo` all print on the board exactly what the model prints, byte for byte (`benchmarks` and `book_demo` twice, with the reset button in between). See [`BOARD.md`](BOARD.md).
+- **Board results (Step 17).** The three-core system: `lane_demo` and `tri_hello` (all three cores) and `book_demo` (core L) print exactly what the model prints for each core, byte for byte, twice each with the reset button in between.
 - **The real clock (MMCM).** In simulation `top_board` divides the clock with a flip-flop; on the board an MMCM does it. The board check is what proves the MMCM setup.
 
 ## Current tests

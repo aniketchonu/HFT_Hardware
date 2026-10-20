@@ -121,4 +121,4 @@ Phase 1 (three lanes, each with its own queue, order book and core):
 - [x] Step 14: memory for three cores (each its own program and data memory) and a 1 KB shared RAM behind a 3-way arbiter; three real cores checked against a lockstep model, to the exact cycle
 - [x] Step 15: three cores in the system, each with its own memories, devices and lane; mailbox with KILL; the output merger puts their text on one UART in whole lines tagged "L: ", "M: ", "H: "; `tri_hello` runs on all three
 - [x] Step 16: three-lane trading demo: `lane_demo`, each core trades its own lane with its own strategy (mean reversion, momentum, wide spread), all at once; every number printed matches the model
-- [ ] Step 17: on the board
+- [x] Step 17: on the board: `lane_demo`, `tri_hello` and `book_demo` print exactly what the model says, byte for byte, 2 runs each; the three-core system meets 50 MHz (WNS +0.146 ns, 16,042 LUTs, 22 block RAMs). **Phase 1 complete**

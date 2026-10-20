@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 16 done: `lane_demo`, each core trades its own lane with its own strategy (software), all at once, byte for byte against the model. 42 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board; Step 17 (board run of Phase 1) is next.
+Last updated: Step 17 done: the three-core system ran on the board (`lane_demo`, `tri_hello`, `book_demo` = model byte for byte, 2 runs each; 50 MHz met, WNS +0.146 ns). 42 tests pass. **Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board.** Phase 2 (lane hardware) is next.
 
 ---
 
@@ -87,7 +87,7 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 | 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | done (39 tests): `rtl/mem/arbiter3.v`, `rtl/mem/shared_ram.v`, core: `mmio_req`, loads wait for their turn; `model/multi_iss.py`; `tb_tri_core` (3 real cores, exact cycles) |
 | 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | done (41 tests): `hft_soc` with 3 cores, `mmio_devices` per core, `uart_merger.v`, `mailbox3.v`, `market_regs` 3 ports (lane ownership, KILL), `tri_hello` (all three cores) |
 | 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | done (42 tests): `sw/programs/lane_demo` (L mean reversion with an EMA, M momentum with an 8-price slope, H wide spread + cool down after a jump; position limit 4), `model/lane_demo_ref.py`; in tb_soc, tb_top_board (twice) and the board_check self-test |
-| 17 | Vivado build + board run (end of Phase 1) | |
+| 17 | Vivado build + board run (end of Phase 1) | done: 3 cores at 50 MHz (WNS +0.146 ns), 16,042 LUTs, 8,630 FFs, 22 RAMB36, 36 DSP48, 0 latches; `lane_demo` (1,056 bytes), `tri_hello` (429), `book_demo` (726) = model byte for byte, 2 runs each. **Phase 1 complete** |
 
 ## 5. The base core today (after Step 11, end of Phase 0)
 
@@ -267,9 +267,20 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
   including the 5 cycle counts, identical to the model).
 - **Step 10/11:** timing at 50 MHz, BRAM inference, `INIT_FILE` loading: all checked in Step 11 (above).
 
-- **Step 17 (board):** book_demo's numbers changed in Step 13 (one edge in the queue): the board run at
-  the end of Phase 1 must match the new answers (33 changes, 14 decisions, 16..31, total 316), not the
-  Step 11 ones. Also run `lanes_check` on the board.
+- **Step 17 results (Phase 1 done):** Vivado 2025.2, `build_board.tcl`. Three cores (`lane_demo`,
+  `tri_hello`): **WNS +0.146 ns, WHS +0.060 ns, 50 MHz met**, 22 RAMB36, 36 DSP48, 16,042 LUTs,
+  8,630 FFs, 909 LUT-RAM cells, 0 latches. One core (`book_demo`): WNS +0.176 ns, 10 RAMB36, 12 DSP48,
+  9,699 LUTs, 4,429 FFs (the other two cores are left out, but the 3-port market, mailbox, merger and
+  shared RAM stay). Worst path in every build: core L's D-BRAM read (`c[0].u_dmem/mem_reg_1`) ->
+  multiplier -> `EX_MEM_inst/MEM_ALU_Result_reg[25]`, the same path as in Phase 0: the three-core logic
+  (arbiter, merger, mailbox) added no slower path, but the margin is thinner. Board: `lane_demo` PASSED
+  (1,056 bytes, cores L/M/H, 2 runs identical), `tri_hello` PASSED (429 bytes, 2 runs), `book_demo`
+  PASSED (726 bytes, the Step 13 numbers: 33 changes, 14 decisions, 16..31, total 316, 2 runs).
+  `lanes_check` was not run on the board (`lane_demo` covers the three lanes, with a core each).
+- **Shared program memories (Step 17):** when cores run the same image, Vivado puts two identical
+  program memories (read-only, one port used) into the same 4 RAMB36, one core per port: 3 x 8 + 2 - 4 =
+  22. `build_board.tcl` expects 4 fewer RAMB36 per such pair. Programs with a different image per core
+  (Phase 3) will use 8 per core.
 - **Model edge case (not used by programs):** a stop written on the very edge the feed would finish:
   the hardware does not set done, the model says done.
 - **Phase 2:** nothing holds a lane yet (the `hold` input of `market_lanes` is 0). If lane hardware

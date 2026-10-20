@@ -64,6 +64,18 @@ foreach {sub bit name} {m 2 M h 4 H} {
 }
 puts $fh "`define BOARD_CORES 3'd$cores"
 set n_cores [expr {($cores & 1) + (($cores >> 1) & 1) + (($cores >> 2) & 1)}]
+# cores with the same program image: Vivado puts two identical program memories
+# (read-only, one port each) into the same block RAMs, one on each port (seen in
+# Step 17), so each such pair needs 4 RAMB36 fewer
+set images {}
+foreach sub {"" m h} {
+    set f [file join $vec $sub imem.hex]
+    if {[file exists $f]} { set fh [open $f r]; lappend images [read $fh]; close $fh }
+}
+set rom_pairs 0
+foreach img [lsort -unique $images] {
+    set rom_pairs [expr {$rom_pairs + [llength [lsearch -all -exact $images $img]] / 2}]
+}
 # the market feed (Step 10): the program's own feed.hex, else the demo feed
 set feed [file join $vec feed.hex]
 if {![file exists $feed]} { set feed [file join $root tb vectors feed feed.hex] }
@@ -125,13 +137,14 @@ if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must 
 if {$whs >= 0} { lappend lines "hold    OK     WHS = $whs ns" } else {
     lappend lines "hold    FAIL   WHS = $whs ns"; set ok 0 }
 lappend lines "worst path     $from -> $to"
-# per core I-BRAM 4 + D-BRAM 4 x RAMB36, and the feed memory in block RAM too: up to
-# 2 x RAMB36 or 4 x RAMB18 (fewer if bits that are 0 in every message get trimmed)
+# per core I-BRAM 4 + D-BRAM 4 x RAMB36 (4 fewer for each pair of cores with the same
+# program image, see above), and the feed memory in block RAM too: up to 2 x RAMB36 or
+# 4 x RAMB18 (fewer if bits that are 0 in every message get trimmed)
 set bram_kbit [expr {36 * $n_ramb36 + 18 * $n_ramb18}]
-set want [expr {8 * $n_cores}]
+set want [expr {8 * $n_cores - 4 * $rom_pairs}]
 if {$n_ramb36 >= $want && $bram_kbit > $want * 36 && $bram_kbit <= ($want + 2) * 36} {
-    lappend lines "BRAM    OK     $n_ramb36 x RAMB36 + $n_ramb18 x RAMB18 (I-BRAM + D-BRAM for $n_cores core(s), feed memory)" } else {
-    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected [expr {$want + 2}] x RAMB36: 8 per core, feed 2)" }
+    lappend lines "BRAM    OK     $n_ramb36 x RAMB36 + $n_ramb18 x RAMB18 (I-BRAM + D-BRAM for $n_cores core(s), $rom_pairs program memory pair(s) shared, feed memory)" } else {
+    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected [expr {$want + 2}] x RAMB36: 8 per core, 4 fewer per shared program pair ($rom_pairs), feed 2)" }
 if {$n_latch == 0} { lappend lines "latches OK     0" } else {
     lappend lines "latches FAIL   $n_latch latch cells (see utilization.rpt)"; set ok 0 }
 lappend lines "DSP48          $n_dsp"
