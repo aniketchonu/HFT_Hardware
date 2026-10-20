@@ -94,6 +94,10 @@
 `define LANE_TIN_OFF       8'h24   // R: cycle counter [31:0] when this lane's book last changed
 `define LANE_TOUT_OFF      8'h28   // R: cycle counter [31:0] when this lane's last decision was written
 `define LANE_RISK_OFF      8'h30   // RW: risk limits (Phase 2)
+`define LANE_L_DEPTH       16      // price levels per side in lane L's book (Step 18)
+`define LANE_M_DEPTH       8       // ... lane M's
+`define LANE_H_DEPTH       4       // ... lane H's
+`define BOOK_MAX_DEPTH     16      // the deepest lane; LEVEL reads 0 past a lane's depth
 `define LANE_SIGNAL_OFF    8'h3C   // W: decision 1 buy, 2 sell (others ignored), stamps TOUT; R: last decision
 
 `define SYS_ID_VALUE       32'h4846_5433
