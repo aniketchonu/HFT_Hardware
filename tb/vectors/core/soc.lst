@@ -4,7 +4,7 @@ cycle_read 424 1
 smoke 35124 1
 board_check 65184 1
 benchmarks 78034 1
-book_demo 58026 1
-lanes_check 52210 1
+book_demo 81242 1
+lanes_check 54408 1
 tri_hello 15216 7
-lane_demo 35826 7
+lane_demo 36496 7

@@ -1,3 +1,3 @@
-28913
-937
-# 13977 instructions + 2 x 2048 taken branches/jumps + 1 x 937 MMIO reads + 33 x 300 divides + 3 pipeline fill
+40521
+1257
+# 20553 instructions + 2 x 2886 taken branches/jumps + 1 x 1257 MMIO reads + 33 x 392 divides + 3 pipeline fill
