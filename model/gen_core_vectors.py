@@ -438,7 +438,8 @@ def market_probe():
     tb_soc compares all of D-BRAM with the ISS, which models the hardware's timing to
     the cycle (model/market_model.py). Since Step 19 it also reads lane L's EMA (IND)
     back to back from START at every clock residue, and changes its k in the middle
-    of a run. Exit code = polls until the first run was done."""
+    of a run; since Step 20 lane M's history + slope (IND) the same way, also while
+    slopes are being worked out and restarted, and after lane M's stock changes. Exit code = polls until the first run was done."""
     p = prologue()
     k = [0]
 
@@ -542,20 +543,23 @@ def market_probe():
     for lane, sym in ((0, 3), (1, 6), (2, 9)):
         wr(LANE_OFF + 0x100 * lane + H.LANE_CFG_OFF, sym)
     for reg in (MLANE + H.LANE_STATUS_OFF, HLANE + H.LANE_BID_OFF, HLANE + H.LANE_TIN_OFF,
-                CLS_OFF + H.CLS_IGN_OFF, MLANE + H.LANE_DEPTH_OFF):
+                CLS_OFF + H.CLS_IGN_OFF, MLANE + H.LANE_DEPTH_OFF, MLANE + H.LANE_IND_OFF):   # lane M's slope (Step 20)
         for shift in range(3):                        # back to back from START, every clock residue
             wr(FEED_OFF + H.FEED_COUNT_OFF, 40)
             wr(FEED_OFF + H.FEED_START_OFF, 1)
             p += [NOP] * shift
             for _ in range(12):
                 rd(reg)
-    wr(FEED_OFF + H.FEED_COUNT_OFF, 400)
+    wr(FEED_OFF + H.FEED_COUNT_OFF, 1024)            # (400 before Step 20: longer, so lane M's history fills)
     wr(FEED_OFF + H.FEED_START_OFF, 1)
     for _ in range(20):
         rd(MLANE + H.LANE_STATUS_OFF)
         rd(HLANE + H.LANE_ASK_OFF)
         rd(LANE_OFF + H.LANE_TIN_OFF)
         rd(LANE_OFF + H.LANE_IND_OFF)
+        rd(MLANE + H.LANE_IND_OFF)
+    for _ in range(70):                               # lane M's history fills up; slopes start, restart, finish (Step 20)
+        rd(MLANE + H.LANE_IND_OFF)
     wr(LANE_OFF + H.LANE_IND_OFF, 1)                  # lane L's EMA k 3 -> 1 in the middle of the run (Step 19)
     for _ in range(12):
         rd(LANE_OFF + H.LANE_IND_OFF)
@@ -568,6 +572,8 @@ def market_probe():
         rd(LANE_OFF + H.LANE_IND_OFF)
     wr(LANE_OFF + H.LANE_IND_OFF, 0x3)                # back to 3
     wr(MLANE + H.LANE_CFG_OFF, 4)                     # lane M switches stock in the middle (only M is emptied)
+    for _ in range(10):                               # lane M emptied by its CFG (Step 20)
+        rd(MLANE + H.LANE_IND_OFF)
     wr(HLANE + H.LANE_SIGNAL_OFF, 1)
     wr(MLANE + H.LANE_SIGNAL_OFF, 2)
     wr(MLANE + H.LANE_SIGNAL_OFF, 9)                  # ignored
