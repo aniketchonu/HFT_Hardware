@@ -70,7 +70,7 @@ set n_cores [expr {($cores & 1) + (($cores >> 1) & 1) + (($cores >> 2) & 1)}]
 set images {}
 foreach sub {"" m h} {
     set f [file join $vec $sub imem.hex]
-    if {[file exists $f]} { set fh [open $f r]; lappend images [read $fh]; close $fh }
+    if {[file exists $f]} { set ih [open $f r]; lappend images [read $ih]; close $ih }
 }
 set rom_pairs 0
 foreach img [lsort -unique $images] {
