@@ -141,6 +141,20 @@ HAL_INLINE uint32_t ema_avg(void)         { return ema_ind() & 0x1FFFFFFu; }
 HAL_INLINE uint32_t ema_valid(void)       { return (ema_ind() & EMA_VALID) != 0u; }
 HAL_INLINE void     ema_set_k(uint32_t k) { mmio_write(ADDR_LANE_L + LANE_IND_OFF, k & 15u); }
 
+/* ---- lane M's history + slope unit (Step 20) ----
+ * The hardware keeps the last 16 values of bid + ask of lane M's book and, after
+ * each new one, works out their slope: sum of (2i - 15) x price[i], oldest first
+ * (17 cycles; positive = rising). mom_slope() is the last finished one. */
+#define MOM_VALID 0x80000000u
+#define MOM_BUSY  0x40000000u
+HAL_INLINE uint32_t mom_ind(void)   { return mmio_read(ADDR_LANE_M + LANE_IND_OFF); }
+HAL_INLINE int32_t  mom_slope_of(uint32_t ind) {        /* the 25-bit slope, sign-extended */
+    return (ind & 0x1000000u) ? (int32_t)(ind | 0xFE000000u) : (int32_t)(ind & 0x1FFFFFFu);
+}
+HAL_INLINE int32_t  mom_slope(void) { return mom_slope_of(mom_ind()); }
+HAL_INLINE uint32_t mom_count(void) { return (mom_ind() >> 25) & 31u; }
+HAL_INLINE uint32_t mom_valid(void) { return (mom_ind() & MOM_VALID) != 0u; }
+
 /* ---- lane L under its Phase 0 names (Steps 9/10) ---- */
 HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
 HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
