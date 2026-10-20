@@ -43,6 +43,10 @@ system nothing holds a lane, so the queues never fill and this is exact:
       as STATUS bit0 / TIN, T and N as they are before that edge, IND write = new T, N);
       a SIGNAL write to lane H on edge W is ignored while the cool-down after edge W - 1
       isn't 0 (like KILL)
+    risk checks (Step 22, risk_model.py): a SIGNAL write on edge W is checked against the
+      book, KILL and lane H's cool-down as they are after edge W - 1 and the lane's limits
+      and tokens before edge W; only an accepted decision is stored and stamps TOUT.
+      START on edge W resets positions, rejects and tokens on W
 Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
 counter TIN / TOUT registers (0xF000_0048 / 4C).
 Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
@@ -61,6 +65,7 @@ from feed_model import FEED_DEPTH, parse                   # noqa: E402
 from ema_model import K_RESET, ema_step, ind_value       # noqa: E402
 import mom_model                                          # noqa: E402
 import jump_model                                         # noqa: E402
+from risk_model import Risk                               # noqa: E402
 
 STORE_EDGE = 4          # same as the cycle counter's CYCLE_CLEAR_OFFSET (rv32im_iss.py)
 LOAD_EDGE = 3           # = CYCLE_READ_OFFSET + 1
@@ -115,6 +120,7 @@ class Market:
         self.mom_clears = set()              # edges lane M's book (and the unit) is emptied on
         self.jump_events = [(-1, jump_model.EMPTY)]   # lane H's detector: (edge, state) from that edge on
         self.jump_cfg = [(-1, jump_model.T_RESET, jump_model.N_RESET)]   # (edge, T, N) from that edge on
+        self.risk = [Risk(False), Risk(False), Risk(True)]                 # lane H has all five rules
 
     # ---- helpers ----
     def k_at(self, e):
@@ -258,6 +264,8 @@ class Market:
             elif off == H.FEED_START_OFF:
                 if value & 1:
                     self._restart_books(t)                        # every book cleared on t: updates on t lost
+                    for r in self.risk:                           # positions, rejects, tokens back to start
+                        r.cycle(t, clear=True)
                     self.started, self.run_count, self.stop_edge = t, self.count, None
                     self.done_flag = (self.count == 0)
                     self.applied_to = t
@@ -287,10 +295,19 @@ class Market:
             self.ema_k.append((t, value & 0xF))
         elif off == H.LANE_IND_OFF and lane == 2:
             self.jump_cfg.append((t, value & 0xFFFF, (value >> 16) & 0xF))
-        elif off == H.LANE_SIGNAL_OFF and value in (1, 2) and not (self.kill_at is not None and self.kill_at <= t - 1) \
-                and not (lane == 2 and self.jump_at(t - 1).cool != 0):
-            self.signal[lane] = value
-            self.tout[lane] = ((t - 1) - self.bases[lane](t - 1)) & 0xFFFFFFFF
+        elif off == H.LANE_SIGNAL_OFF:
+            bp, _, ap, _ = self.books[lane].best()                # the book after edge t - 1
+            kill = self.kill_at is not None and self.kill_at <= t - 1
+            cooling = lane == 2 and self.jump_at(t - 1).cool != 0
+            _, accept, _ = self.risk[lane].cycle(t, sig_wr=True, word=value & 0xFFFFFFFF, bid=bp, ask=ap,
+                                                 kill=kill, cooling=cooling)
+            if accept:
+                self.signal[lane] = value & 0xFFFFFFFF
+                self.tout[lane] = ((t - 1) - self.bases[lane](t - 1)) & 0xFFFFFFFF
+        elif off == H.LANE_RISK_OFF:
+            self.risk[lane].cycle(t, risk_wr=True, cfg=value & 0xFFFFFFFF)
+        elif off == H.LANE_RATE_OFF:
+            self.risk[lane].cycle(t, rate_wr=True, cfg=value & 0xFFFFFFFF)
 
     def _restart_books(self, t):
         for lane in range(3):
@@ -369,6 +386,15 @@ class Market:
             return self.tout[lane]
         if off == H.LANE_SIGNAL_OFF:
             return self.signal[lane]
+        r = self.risk[lane]
+        if off == H.LANE_RISK_OFF:
+            return r.risk
+        if off == H.LANE_RATE_OFF:
+            return r.rate
+        if off == H.LANE_POS_OFF:
+            return r.pos_reg()
+        if off == H.LANE_REJ_OFF:
+            return r.reason
         return 0
 
     def t_in(self, lane, s):
