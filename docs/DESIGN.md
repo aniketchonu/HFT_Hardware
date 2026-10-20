@@ -122,6 +122,11 @@ has its own cycle counter, and its lane's time stamps use it. The three cores' t
 goes out on one UART in whole pieces: "L: ", "M: " or "H: " in front, so a reader (or
 `scripts/board_check.py`) can always tell who said what.
 
+Since Step 19 lane L has its EMA in hardware: every time its book changes, the unit
+updates a running average of bid + ask in one clock cycle (`avg += (x - avg) >> k`, with
+8 fraction bits), and core L just reads it from the lane's IND register. The core no
+longer spends cycles on the average; it only compares.
+
 In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
 C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
 out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
