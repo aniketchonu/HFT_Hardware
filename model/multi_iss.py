@@ -21,9 +21,16 @@ The arbiter, each cycle, among the cores asking:
 The winner's access happens on edge E (stores are visible to loads on later
 edges); every loser waits one cycle (its extra_cycles + 1) and asks again on E + 1.
 
-    sim = TriCore([(imem0, dmem0), (imem1, dmem1), (imem2, dmem2)])
+    sim = TriCore([(imem0, dmem0), (imem1, dmem1), (imem2, dmem2)], feed=None)
     sim.run()
-    sim.cores[i].result   (regs, exit_code, ...)   sim.cycles(i)   sim.shared   sim.waits
+    sim.cores[i].result   (regs, exit_code, uart, ...)   sim.cycles(i)   sim.shared   sim.waits
+
+Since Step 15 the cores also share the trading hardware (market_model.Market, one per
+system, each core's lane counter = its own counter) and the mailbox
+(mailbox_model.Mailbox). Those accesses never wait, but they change shared state, so
+the model runs them in edge order too: on an edge, first the shared RAM's grant, then
+the reads, then the writes (a read sees the registers after the edge before). A core's
+SYS_EXIT store is ordered the same way: from then on core L may use that core's lane.
 """
 import sys
 from pathlib import Path
@@ -31,15 +38,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                                  # noqa: E402
 from rv32im_iss import ISS, DIV_PENALTY, PIPE_FILL, SimError, is_div, is_shared, sx   # noqa: E402
+from market_model import Market, owns as market_owns                 # noqa: E402
+from mailbox_model import Mailbox, owns as mailbox_owns              # noqa: E402
 
 ASK_EDGE = 4                     # model cycles before the instruction -> edge of its MEM cycle
 PRIORITY = (2, 0, 1)             # H, L, M
 SHARED_WORDS = H.MEM_SHARED_BYTES // 4
 
 
-def shared_access(core):
-    """(is_store, address) if the core's next instruction is a load/store to the
-    shared RAM, else None"""
+def mem_access(core):
+    """(kind, is_store, address) for the core's next instruction if it is a load or
+    store that other cores can see: kind "shared" (the shared RAM, through the
+    arbiter) or "ordered" (market, mailbox, SYS_EXIT). Else None."""
     pc = core.pc
     if pc % 4 or not (0 <= pc < len(core.imem) * 4):
         return None
@@ -47,42 +57,59 @@ def shared_access(core):
     op = ins & 0x7F
     a = core.x[(ins >> 15) & 0x1F]
     if op == 0x03:
-        addr = (a + sx(ins >> 20, 12)) & 0xFFFFFFFF
-        return (False, addr) if is_shared(addr) else None
-    if op == 0x23:
-        imm = sx(((ins >> 25) << 5) | ((ins >> 7) & 0x1F), 12)
-        addr = (a + imm) & 0xFFFFFFFF
-        return (True, addr) if is_shared(addr) else None
+        addr, store = (a + sx(ins >> 20, 12)) & 0xFFFFFFFF, False
+    elif op == 0x23:
+        addr, store = (a + sx(((ins >> 25) << 5) | ((ins >> 7) & 0x1F), 12)) & 0xFFFFFFFF, True
+    else:
+        return None
+    if is_shared(addr):
+        return "shared", store, addr
+    if market_owns(addr) or mailbox_owns(addr) or (store and addr == H.ADDR_SYS + H.SYS_EXIT_OFF):
+        return "ordered", store, addr
     return None
 
 
 class TriCore:
-    def __init__(self, programs, shared_init=()):
+    def __init__(self, programs, shared_init=(), feed=None):
         self.shared = list(shared_init) + [0] * (SHARED_WORDS - len(list(shared_init)))
+        self.mailbox = Mailbox()
+        self.market = Market(feed) if feed is not None else None
+        self.exit_edge = [None, None, None]
         self.cores = []
-        for imem, dmem in programs:
+        for i, (imem, dmem) in enumerate(programs):
             c = ISS(imem, dmem)
+            c.core_id = i
             c.shared = self.shared
+            c.mailbox = self.mailbox
+            if self.market is not None:
+                c.market = self.market
+                self.market.bases[i] = c.counter_base
             self.cores.append(c)
-        self.done = [False] * len(self.cores)
-        self.pending = [None] * len(self.cores)       # edge the core is asking on
-        self.waited = [0] * len(self.cores)           # cycles waited in a row so far
-        self.waits = [0] * len(self.cores)
-        self.grants = []                              # (edge, core, is_store) in grant order
+        if self.market is not None:
+            self.market.owner_done = (lambda lane, e: self.exit_edge[lane] is not None
+                                      and self.exit_edge[lane] <= e - 1)
+        n = len(self.cores)
+        self.done = [False] * n
+        self.pending = [None] * n                     # (edge, kind, is_store) the core is waiting on
+        self.waited = [0] * n                         # cycles waited in a row so far
+        self.waits = [0] * n
+        self.grants = []                              # (edge, core, is_store) shared RAM, in grant order
 
     def cycles(self, i):
         """cycles from reset release to the SYS_EXIT store, like tb_core's C8"""
         return self.cores[i].model_cycles() + PIPE_FILL
 
-    def _step(self, i):
+    def _step(self, i, edge=None):
         c = self.cores[i]
         c.step()
         c.result.steps += 1
         if c.result.reason:
             self.done[i] = True
             c.result.regs = list(c.x)
+            if c.result.reason == "exit" and edge is not None:
+                self.exit_edge[i] = edge
 
-    def run(self, max_steps=2_000_000):
+    def run(self, max_steps=5_000_000):
         n = len(self.cores)
         total = 0
         while not all(self.done):
@@ -90,36 +117,43 @@ class TriCore:
             if total > max_steps:
                 raise SimError("multi_iss: max_steps")
             asking = [i for i in range(n) if not self.done[i] and self.pending[i] is not None]
-            e_min = min(self.pending[i] for i in asking) if asking else None
+            e_min = min(self.pending[i][0] for i in asking) if asking else None
             # a core that could still ask on an edge <= e_min has to be run first
             free = [i for i in range(n) if not self.done[i] and self.pending[i] is None
                     and (e_min is None or self.cores[i].model_cycles() + ASK_EDGE <= e_min)]
             if free:
                 i = min(free, key=lambda k: (self.cores[k].model_cycles(), k))
-                acc = shared_access(self.cores[i])
+                acc = mem_access(self.cores[i])
                 if acc is None:
                     self._step(i)
                 else:
                     c = self.cores[i]
                     e = c.model_cycles() + ASK_EDGE
-                    if acc[0] and is_div(c.imem[c.pc // 4 + 1] if c.pc // 4 + 1 < len(c.imem) else 0):
-                        e += DIV_PENALTY
-                    self.pending[i] = e
+                    if acc[1] and is_div(c.imem[c.pc // 4 + 1] if c.pc // 4 + 1 < len(c.imem) else 0):
+                        e += DIV_PENALTY                 # a store waits for the divide behind it
+                    self.pending[i] = (e, acc[0], acc[1])
                 continue
-            # everybody who can ask on e_min is asking: the arbiter decides
-            now = [i for i in asking if self.pending[i] == e_min]
-            longest = max(self.waited[i] for i in now)
-            pool = [i for i in now if self.waited[i] == longest]
-            win = next(k for k in PRIORITY if k in pool)
-            for i in now:
-                if i == win:
-                    self.grants.append((e_min, i, shared_access(self.cores[i])[0]))
-                    self._step(i)                   # the access happens (in grant order)
-                    self.pending[i] = None
-                    self.waited[i] = 0
-                else:
-                    self.cores[i].extra_cycles += 1
-                    self.waits[i] += 1
-                    self.pending[i] = e_min + 1
-                    self.waited[i] += 1
+            now = [i for i in asking if self.pending[i][0] == e_min]
+            # the shared RAM: the arbiter decides
+            sh = [i for i in now if self.pending[i][1] == "shared"]
+            if sh:
+                longest = max(self.waited[i] for i in sh)
+                pool = [i for i in sh if self.waited[i] == longest]
+                win = next(k for k in PRIORITY if k in pool)
+                for i in sh:
+                    if i == win:
+                        self.grants.append((e_min, i, self.pending[i][2]))
+                        self.pending[i] = None
+                        self.waited[i] = 0
+                        self._step(i, e_min)
+                    else:
+                        self.cores[i].extra_cycles += 1
+                        self.waits[i] += 1
+                        self.pending[i] = (e_min + 1, "shared", self.pending[i][2])
+                        self.waited[i] += 1
+            # everything else on this edge: reads first, then writes
+            rest = [i for i in now if self.pending[i] is not None and self.pending[i][1] == "ordered"]
+            for i in sorted(rest, key=lambda k: (self.pending[k][2], k)):
+                self.pending[i] = None
+                self._step(i, e_min)
         return self
