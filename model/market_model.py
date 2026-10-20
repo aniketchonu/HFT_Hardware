@@ -39,6 +39,10 @@ system nothing holds a lane, so the queues never fill and this is exact:
     lane M's history + slope (Step 20, mom_model.py): a new price goes in on the same
       edge as STATUS bit0 / TIN; the unit is then stepped edge by edge (mom_model.Mom),
       emptied together with the book
+    lane H's jump detector (Step 21, jump_model.py): updated like lane L's EMA (same edge
+      as STATUS bit0 / TIN, T and N as they are before that edge, IND write = new T, N);
+      a SIGNAL write to lane H on edge W is ignored while the cool-down after edge W - 1
+      isn't 0 (like KILL)
 Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
 counter TIN / TOUT registers (0xF000_0048 / 4C).
 Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
@@ -56,6 +60,7 @@ from book_model import Book                                # noqa: E402
 from feed_model import FEED_DEPTH, parse                   # noqa: E402
 from ema_model import K_RESET, ema_step, ind_value       # noqa: E402
 import mom_model                                          # noqa: E402
+import jump_model                                         # noqa: E402
 
 STORE_EDGE = 4          # same as the cycle counter's CYCLE_CLEAR_OFFSET (rv32im_iss.py)
 LOAD_EDGE = 3           # = CYCLE_READ_OFFSET + 1
@@ -108,6 +113,8 @@ class Market:
         self.mom_at = -1
         self.mom_samples = {}                # edge -> (bid, ask) of a new price on that edge
         self.mom_clears = set()              # edges lane M's book (and the unit) is emptied on
+        self.jump_events = [(-1, jump_model.EMPTY)]   # lane H's detector: (edge, state) from that edge on
+        self.jump_cfg = [(-1, jump_model.T_RESET, jump_model.N_RESET)]   # (edge, T, N) from that edge on
 
     # ---- helpers ----
     def k_at(self, e):
@@ -118,6 +125,14 @@ class Market:
         """lane L's IND as a load sampling at edge s sees it"""
         _, avg, valid = [ev for ev in self.ema_events if ev[0] <= s - 1][-1]
         return ind_value(avg, valid, self.k_at(s - 1))
+
+    def jump_cfg_at(self, e):
+        """(edge, T, N) of lane H's detector as they are after edge e"""
+        return [c for c in self.jump_cfg if c[0] <= e][-1]
+
+    def jump_at(self, e):
+        """lane H's detector state as it is after edge e"""
+        return [st for edge, st in self.jump_events if edge <= e][-1]
 
     def mom_to(self, e):
         """step lane M's unit through every edge up to e (skipping quiet stretches)"""
@@ -180,6 +195,11 @@ class Market:
                 if lane == 1:
                     bp, _, ap, _ = self.books[1].best()
                     self.mom_samples[e + 1] = (bp, ap)
+                if lane == 2:
+                    bp, _, ap, _ = self.books[2].best()
+                    _, t, n = self.jump_cfg_at(e)
+                    st = jump_model.jump_step(self.jump_events[-1][1], bp, ap, t, n)
+                    self.jump_events.append((e + 1, st))
         if self.applied_to is None or upto > self.applied_to:
             self.applied_to = upto
 
@@ -194,6 +214,8 @@ class Market:
             self.ema_events = [ev for ev in self.ema_events if ev[0] < t] + [(t, 0, False)]
         if lane == 1:                       # lane M's history too (the clear wins on t)
             self.mom_clears.add(t)
+        if lane == 2:                       # lane H's detector too (T and N stay)
+            self.jump_events = [ev for ev in self.jump_events if ev[0] < t] + [(t, jump_model.EMPTY)]
 
     def _changed_at(self, lane, s):
         """STATUS bit0 of a lane as a load sampling at edge s sees it"""
@@ -263,7 +285,10 @@ class Market:
             self.level_sel[lane] = ((value >> 8) & 1, value & 0x1F)
         elif off == H.LANE_IND_OFF and lane == 0:
             self.ema_k.append((t, value & 0xF))
-        elif off == H.LANE_SIGNAL_OFF and value in (1, 2) and not (self.kill_at is not None and self.kill_at <= t - 1):
+        elif off == H.LANE_IND_OFF and lane == 2:
+            self.jump_cfg.append((t, value & 0xFFFF, (value >> 16) & 0xF))
+        elif off == H.LANE_SIGNAL_OFF and value in (1, 2) and not (self.kill_at is not None and self.kill_at <= t - 1) \
+                and not (lane == 2 and self.jump_at(t - 1).cool != 0):
             self.signal[lane] = value
             self.tout[lane] = ((t - 1) - self.bases[lane](t - 1)) & 0xFFFFFFFF
 
@@ -337,7 +362,7 @@ class Market:
                 self.mom_to(s - 1)
                 m = self.mom
                 return mom_model.ind_value(m.slope, m.count, m.busy, m.valid)
-            return 0
+            return jump_model.ind_value(self.jump_at(s - 1))
         if off == H.LANE_TIN_OFF:
             return self.t_in(lane, s)
         if off == H.LANE_TOUT_OFF:
