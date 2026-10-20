@@ -24,7 +24,7 @@ tb/            testbenches, same folders as rtl/
 tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h)
-sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -130,5 +130,5 @@ Phase 2 (each lane gets hardware for its own strategy):
 - [x] Step 20: lane M: history of the last 16 prices and their slope, worked out by a multiply-accumulate unit in 17 cycles after every new price; core M reads it from IND
 - [x] Step 21: lane H: jump detector; after a jump, lane H ignores its decisions for a few book changes (cool-down in hardware); core H reads and sets it through IND
 - [x] Step 22: risk checks on every decision, in the same clock cycle: position limit on every lane; on lane H also order size, price band, rate limit and the kill switch; a decision now carries side, quantity and price
-- [ ] Step 23: `lane_demo2`, the strategies on the new hardware vs the software numbers
+- [x] Step 23: `lane_demo2`: the same feed twice, first with the strategies in software, then on the lane hardware with the risk checks; cycles per decision: lane L 63 -> 44, lane M 152 -> 48, lane H 66 -> 51
 - [ ] Step 24: on the board
