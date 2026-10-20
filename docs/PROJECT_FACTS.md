@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 14 done: shared RAM + 3-way arbiter, three real cores checked against a lockstep model to the cycle (not in `hft_soc` yet). 39 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
+Last updated: Step 15 done: three cores in `hft_soc` (each its own memories, devices and lane), output merger, mailbox + KILL; `tri_hello` runs on all three. 41 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
 
 ---
 
@@ -85,7 +85,7 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 | 12 | classifier (32 x 2-bit class table) + dispatcher + 3 queues (8 messages) + 3 order books, fed by the feed unit; no cores yet | done (35 tests): `rtl/feed/` classifier, dispatcher, market_lanes; cycle model `model/lanes_model.py` |
 | 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | done (36 tests): `market_regs.v` on `market_lanes`, per-lane TIN / TOUT, 3-lane cycle-exact model in the ISS, `lanes_check` |
 | 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | done (39 tests): `rtl/mem/arbiter3.v`, `rtl/mem/shared_ram.v`, core: `mmio_req`, loads wait for their turn; `model/multi_iss.py`; `tb_tri_core` (3 real cores, exact cycles) |
-| 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | |
+| 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | done (41 tests): `hft_soc` with 3 cores, `mmio_devices` per core, `uart_merger.v`, `mailbox3.v`, `market_regs` 3 ports (lane ownership, KILL), `tri_hello` (all three cores) |
 | 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | |
 | 17 | Vivado build + board run (end of Phase 1) | |
 
@@ -111,13 +111,36 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 - **A store with a divide right behind it** waits in MEM until the divide is done (the divide freezes the
   whole pipeline): it happens 33 cycles after the formula's edge. The ISS knows this since Step 14
   (`store_delay()`, used for the cycle counter restart, the market registers and the shared RAM).
-- `hft_soc` = core + I-BRAM + D-BRAM + `mmio_devices`. UART STATUS bits: 0 TX queue full, 1 RX waiting,
-  2 TX idle, 3 RX overrun. Cycle counter: 64-bit, LO read latches HI, write LO restarts at 0.
+- `hft_soc` (since Step 15) = **3 cores** (L 0, M 1, H 2), each with its own I-BRAM + D-BRAM +
+  `mmio_devices` (UART register, its own cycle counter, SYS with CORE_ID), plus `market_regs` (3 ports),
+  `mailbox3`, `shared_ram` (arbiter) and `uart_merger` (one UART). A core's MMIO read data = OR of all.
+  `core_on[i]` = 0 holds core i in reset (no program); it counts as finished; its devices (counter) still
+  run. Phase 0 programs run with `core_on` = 001.
+  UART STATUS bits: 0 my line buffer full, 1 RX waiting (core L only), 2 TX idle (all I wrote has left
+  the pin), 3 RX overrun. Cycle counter: 64-bit, LO read latches HI, write LO restarts at 0 (per core).
+- **Output merger** (`rtl/periph/uart_merger.v`): 64-byte line buffer per core; a piece goes out when its
+  buffer holds a '\n', is full, or has been quiet IDLE_FLUSH (1024) cycles. Pin format: "L: " / "M: " /
+  "H: " + text + '\n'; a piece that ends without its '\n' gets "\r\n" from the merger and the next piece
+  of that core is "X+ ". Cores served in turn. `board_check.py` and the testbenches put each core's text
+  back together and compare it with the model (each core's own order is exact; how cores interleave
+  depends on the UART speed and is not compared).
+- **Who may use which market register** (`market_regs.v`): core L the feed, the class table, lane L, and
+  lane M / H while that core has finished (or is off); core M / H only their own lane and the feed STATUS.
+  Not allowed: no hit, reads 0, writes ignored. So nothing on the market ever waits.
+- **Mailbox** (`rtl/mmio/mailbox3.v`, 0xF000_0050): one slot per (sender, receiver); write +4k = send to
+  core k, read +4k = last message from core k; +C STATUS: bit k news from core k (read clears, with
+  strobe; a send on the same edge wins), bit3 KILL; write +C bit0 = KILL (until reset): every lane
+  ignores SIGNAL writes (no TOUT stamp). Model: `model/mailbox_model.py`.
+- `multi_iss.py` (Step 15): market, mailbox and SYS_EXIT accesses are processed in edge order (shared RAM
+  grant first, then reads, then writes), so the shared models see what the hardware sees. Lane i's
+  TIN / TOUT use core i's counter (`Market.bases`).
 - The ISS answers cycle-counter reads with the timing model (+2 offset; +4 after a restart), so counter
   values match the core exactly.
 - CSRs: mstatus, mtvec, mepc, mcause (RW); cycle/mcycle, instret/minstret (RO). No traps.
 - Board: `rtl/top/top_board.v` = MMCM (100 -> 50 MHz) + reset (CPU_RESETN and MMCM locked, 2 FFs)
-  + `hft_soc` + LEDs (0 heartbeat, 1 running, 2 finished, 3 exit 0, 15:8 exit code).
+  + `hft_soc` + LEDs (0 heartbeat, 1 running, 2 all running cores finished, 3 and every exit code 0,
+  7:5 core L / M / H finished, 15:8 core L's exit code). `CORES` parameter: which cores have a program
+  (`build_board.tcl` sets it from the program folder: m/ and h/ subfolders = cores M and H).
   Pins: `constraints/nexys_a7.xdc`. Build: `scripts/build_board.tcl [program]` (defines `BOARD_BUILD`,
   writes `board_paths.vh` with the memory image paths). How to run: `docs/BOARD.md`.
 - Board program `sw/programs/board_check`: banner, SYS ID, 5 timed pieces of work (cycle deltas),
@@ -213,12 +236,12 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Address | What |
 |---|---|
 | 0xF000_1000 | shared RAM, 1 KB, word accesses only, through the 3-way arbiter (Step 14) |
-| 0xF000_0000 | UART: +0 TX, +4 STATUS (bit0 TX queue full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun), +8 RX |
-| 0xF000_0040 | cycle counter: +0 LO, +4 HI, +8 time in, +C time out (lane L's; every lane also has its own) |
-| 0xF000_0050 | mailbox |
+| 0xF000_0000 | UART (per core, into the output merger): +0 TX, +4 STATUS (bit0 my buffer full, bit1 RX waiting, bit2 TX idle, bit3 RX overrun; RX: core L only), +8 RX |
+| 0xF000_0040 | cycle counter (per core): +0 LO, +4 HI, +8 time in, +C time out (of the core's own lane) |
+| 0xF000_0050 | mailbox: +0 / +4 / +8 W send to core L / M / H, R last message from it; +C R news bits [2:0] + KILL bit3, W bit0 = KILL |
 | 0xF000_0060 | classifier: +0 CLS_LO (RW, symbols 0-15, 2 bits each: 0 L, 1 M, 2 H, 3 ignore), +4 CLS_HI (symbols 16-31), +8 IGN (R, messages dropped as ignore). After reset every stock is ignore. On the bus since Step 13. |
 | 0xF000_0070 | feed control: +0 START (W bit0 1 start / 0 stop), +4 COUNT (RW, max 1024), +8 STATUS (R: bit0 running, bit1 done, [15:8] reserved-type drops, [31:16] bad-checksum drops) |
-| 0xF000_00F0 | system: +0 EXIT (W), +4 ID = 0x48465433 |
+| 0xF000_00F0 | system (per core): +0 EXIT (W), +4 ID = 0x48465433, +8 CORE_ID (0 L, 1 M, 2 H) |
 | 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND, +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +24 TIN, +28 TOUT, +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). All three lanes exist (Step 13). |
 | 0xF000_0F00 | performance counters |
 
@@ -276,6 +299,10 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | Output merger sends whole lines, tagged by lane | three cores print at once; lines never mix and the output can still be checked byte for byte |
 | The lane queues reuse `rtl/periph/sync_fifo.v` | already tested; it was written for this |
 | Shared RAM on the MMIO bus (0xF000_1000), 1 KB of LUT RAM, word accesses only | MMIO loads already take a cycle to register the data, so the arbiter sits outside the core's block-RAM load path (the slowest path); LUT RAM reads without a clock, so the data is there in the same cycle |
+| Each core uses its own lane; core L also the feed + class table, and other lanes once their core has finished | two cores writing one register in the same cycle would lose a write; with fixed owners nothing on the market needs an arbiter or waits; one-core programs still use all lanes (Step 15 decision) |
+| UART: whole pieces tagged "L: " / "M: " / "H: ", long lines continued with "+", the merger's own line break is "\r\n" | lines of different cores never mix, and each core's text can be checked byte for byte whatever the UART speed (Step 15 decision) |
+| Mailbox: one slot per (sender, receiver); KILL blocks decisions until reset | no two cores ever write the same slot; KILL is the "stop trading" switch (Step 15 decision) |
+| One cycle counter per core; lane i's stamps use core i's counter | one core restarting its counter doesn't disturb the others (Step 15 decision) |
 | Arbiter: longest waiting first, then H > L > M | fixed priority alone (or "waited last cycle first") let H and L take turns for ever while M starved (found by tb_arbiter3); with this rule nobody waits more than 2 cycles in a row |
 
 ## 9. Working rules
