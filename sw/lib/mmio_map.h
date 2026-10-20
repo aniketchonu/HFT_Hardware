@@ -65,7 +65,10 @@
 #define LANE_CFG_OFF         0x20u
 #define LANE_TIN_OFF         0x24u
 #define LANE_TOUT_OFF        0x28u
+#define LANE_REJ_OFF         0x2Cu
 #define LANE_RISK_OFF        0x30u
+#define LANE_RATE_OFF        0x34u
+#define LANE_POS_OFF         0x38u
 #define LANE_L_DEPTH         0x10u
 #define LANE_M_DEPTH         0x8u
 #define LANE_H_DEPTH         0x4u
