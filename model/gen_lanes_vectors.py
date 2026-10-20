@@ -12,7 +12,7 @@ Writes tb/vectors/lanes/:
                        before that edge
     exp_<name>.txt     line 1: "done_edge applied ign lane_L lane_M lane_H bad_chk bad_type waits"
                        then one line per message a book took, in order:
-                       "edge lane ours <book after that edge, book_model.snapshot_line>"
+                       "edge lane ours <book after that edge, book_model.snapshot_line, 16 levels per side>"
 The feed is tb/vectors/feed_test/feed.hex (12 stocks, made by gen_feed_vectors.py,
 which this script runs first if it's missing). Same seeds -> same files.
 """
@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lanes_model import H, L, M, Lanes, make_table                 # noqa: E402
+import hw_defs                                                     # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/lanes"
@@ -85,7 +86,7 @@ def main():
             before = len(sim.applied)
             sim.step([(holds[sim.edge] >> l) & 1 for l in range(3)])     # holds[k] is for edge k + 1
             for e, l, m in sim.applied[before:]:
-                lines.append(f"{e} {l} {int(m.symbol == syms[l])} {sim.books[l].snapshot_line()}")
+                lines.append(f"{e} {l} {int(m.symbol == syms[l])} {sim.books[l].snapshot_line(pad=hw_defs.BOOK_MAX_DEPTH)}")
         lst.append(f"{name} {count} {table[0]:08x} {table[1]:08x} {syms[0]} {syms[1]} {syms[2]}")
         (OUT / f"holds_{name}.hex").write_text("".join(f"{h:x}\n" for h in holds))
         head = (f"{sim.edge} {len(sim.applied)} {sim.ign} {sim.lane_cnt[0]} {sim.lane_cnt[1]} {sim.lane_cnt[2]} "
