@@ -148,6 +148,12 @@ token bucket). The mailbox KILL and lane H's cool-down are rules there too. A re
 order isn't stored and doesn't stamp TOUT; the lane counts it and remembers which rules
 it broke. All limits are off after reset.
 
+`sw/programs/lane_demo2` (Step 23) shows what the lane hardware buys: it plays the same
+feed twice, first with the strategies in C and then on the lane units with the risk
+checks. Average cycles from a book change to the decision: lane L 63 -> 44, lane M
+152 -> 48 (the slope no longer costs the core 8 multiplies and a loop), lane H 66 -> 51.
+Each core also gets to more of its book's changes (L 16 -> 20, M 15 -> 20, H 14 -> 17).
+
 In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
 C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
 out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
