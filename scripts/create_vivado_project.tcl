@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/lanes/ema_unit.v] [file join $root rtl/lanes/jump_unit.v] [file join $root rtl/lanes/mom_unit.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/mailbox3.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_merger.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/lanes/ema_unit.v] [file join $root rtl/lanes/jump_unit.v] [file join $root rtl/lanes/mom_unit.v] [file join $root rtl/lanes/risk_check.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/mailbox3.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_merger.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -185,6 +185,15 @@ set_property top tb_jump_unit [get_filesets sim_jump_unit]
 set_property top_lib xil_defaultlib [get_filesets sim_jump_unit]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_jump_unit]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_jump_unit]
+
+# risk_check: risk checks (lane H's five rules and lanes L / M's two) vs Python on 30000 edges: every rule, the bucket, KILL, cooling, START
+create_fileset -simset sim_risk_check
+add_files -fileset sim_risk_check [file join $root tb/lanes/tb_risk_check.v]
+set_property include_dirs $inc [get_filesets sim_risk_check]
+set_property top tb_risk_check [get_filesets sim_risk_check]
+set_property top_lib xil_defaultlib [get_filesets sim_risk_check]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_risk_check]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_risk_check]
 
 # market_regs: feed, class table, 3 lanes on the MMIO bus: decode, CFG/LEVEL/SIGNAL/TOUT per lane, whole run vs Python, STATUS bit0, START/CFG
 create_fileset -simset sim_market_regs
