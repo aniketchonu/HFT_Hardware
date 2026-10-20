@@ -60,6 +60,10 @@
 #define LANE_TIN_OFF         0x24u
 #define LANE_TOUT_OFF        0x28u
 #define LANE_RISK_OFF        0x30u
+#define LANE_L_DEPTH         0x10u
+#define LANE_M_DEPTH         0x8u
+#define LANE_H_DEPTH         0x4u
+#define BOOK_MAX_DEPTH       0x10u
 #define LANE_SIGNAL_OFF      0x3Cu
 #define SYS_ID_VALUE         0x48465433u
 
