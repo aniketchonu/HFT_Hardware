@@ -6,7 +6,7 @@ rtl/feed/market_lanes.v = feed_unit + classifier + dispatcher + 3 queues + 3 ord
 It runs the hardware clock edge by clock edge, so it says not only WHAT each
 lane's book receives but on WHICH edge, also when lanes are held and queues fill.
 
-    sim = Lanes(words, table=(lo, hi), syms=(sL, sM, sH), depths=(8, 8, 8))
+    sim = Lanes(words, table=(lo, hi), syms=(sL, sM, sH), depths=DEPTHS)
     sim.start(count)                       # START written on edge 0
     while not sim.done():
         sim.step(hold=(0, 0, 0))           # one clock edge
@@ -35,10 +35,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from book_model import Book                                # noqa: E402
 from feed_model import FEED_DEPTH, parse                   # noqa: E402
+import hw_defs                                             # noqa: E402
 
 L, M, H, IGNORE = 0, 1, 2, 3
 LANE_NAMES = "LMH"
 QDEPTH = 8
+DEPTHS = (hw_defs.LANE_L_DEPTH, hw_defs.LANE_M_DEPTH, hw_defs.LANE_H_DEPTH)   # 16 / 8 / 4 since Step 18
 CNT_MAX = 0xFFFF
 
 
@@ -57,7 +59,7 @@ def make_table(classes):
 
 
 class Lanes:
-    def __init__(self, words, table, syms, depths=(8, 8, 8), qdepth=QDEPTH):
+    def __init__(self, words, table, syms, depths=DEPTHS, qdepth=QDEPTH):
         w = list(words)[:FEED_DEPTH]
         self.words = w + [0] * (FEED_DEPTH - len(w))
         self.table = table
@@ -141,7 +143,7 @@ class Lanes:
             self.feed_done = True
 
 
-def run(words, table, syms, count, holds=None, depths=(8, 8, 8), max_edges=100000):
+def run(words, table, syms, count, holds=None, depths=DEPTHS, max_edges=100000):
     """a whole run; holds(edge) -> (hL, hM, hH) for the cycle before that edge.
     Returns the Lanes object; sim.edge is the edge after which done shows."""
     sim = Lanes(words, table, syms, depths)
