@@ -104,12 +104,18 @@
 `define LANE_CFG_OFF       8'h20   // RW: [4:0] the stock (symbol) this lane follows
 `define LANE_TIN_OFF       8'h24   // R: cycle counter [31:0] when this lane's book last changed
 `define LANE_TOUT_OFF      8'h28   // R: cycle counter [31:0] when this lane's last decision was written
-`define LANE_RISK_OFF      8'h30   // RW: risk limits (Phase 2)
+`define LANE_REJ_OFF       8'h2C   // R: rules the last rejected decision broke (Step 22): bit0 position,
+                                   //    1 size, 2 band, 3 rate, 4 kill, 5 cooling
+`define LANE_RISK_OFF      8'h30   // RW: [7:0] position limit; lane H also [15:8] max quantity,
+                                   //     [31:16] price band (from the middle price); 0 = off
+`define LANE_RATE_OFF      8'h34   // RW: lane H: [7:0] tokens, [31:16] cycles per token back; 0 = off
+`define LANE_POS_OFF       8'h38   // R: [15:0] position (signed), [31:16] rejected decisions
 `define LANE_L_DEPTH       16      // price levels per side in lane L's book (Step 18)
 `define LANE_M_DEPTH       8       // ... lane M's
 `define LANE_H_DEPTH       4       // ... lane H's
 `define BOOK_MAX_DEPTH     16      // the deepest lane; LEVEL reads 0 past a lane's depth
-`define LANE_SIGNAL_OFF    8'h3C   // W: decision 1 buy, 2 sell (others ignored), stamps TOUT; R: last decision
+`define LANE_SIGNAL_OFF    8'h3C   // W: decision [1:0] 1 buy 2 sell, [7:2] 0, [15:8] qty (0 = 1), [31:16] price
+                                   //    (0 = best); through the risk checks, stamps TOUT; R: last accepted
 
 `define SYS_ID_VALUE       32'h4846_5433
 
