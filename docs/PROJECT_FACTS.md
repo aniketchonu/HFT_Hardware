@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 19 done: lane L's EMA unit (`rtl/lanes/ema_unit.v`), read through lane L's IND register. 44 tests pass. Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board. Phase 2 (lane hardware, Steps 18-24) is in progress.
+Last updated: Step 20 done: lane M's price history + multiply-accumulate slope unit (`rtl/lanes/mom_unit.v`), read through lane M's IND register. 46 tests pass. Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board. Phase 2 (lane hardware, Steps 18-24) is in progress.
 
 ---
 
@@ -97,7 +97,7 @@ Step numbers carry on from Phase 1. The board is used at the end (Step 24) only.
 |---|---|---|
 | 18 | book depths per lane: L 16, M 8, H 4 | done (42 tests): `LANE_L/M/H_DEPTH` + `BOOK_MAX_DEPTH` in `mmio_map.vh` (market_lanes / market_regs defaults, models, C); LEVEL past a lane's depth reads 0; book_demo / lanes_check / lane_demo check 16 levels per side |
 | 19 | lane L: EMA unit (`avg += (mid - avg) >> k`, 1 cycle per book change), read through IND (+0x10) | done (44 tests): `rtl/lanes/ema_unit.v` in `market_regs`, `model/ema_model.py` (in the market model, to the cycle), `tb_ema_unit`, market_regs M9, market_probe reads IND at every clock residue and with k changed on every edge |
-| 20 | lane M: history of the last 16 middle prices + MAC (DSP48) + slope, ~16 cycles, read through IND | |
+| 20 | lane M: history of the last 16 middle prices + MAC (DSP48) + slope, ~16 cycles, read through IND | done (46 tests): `rtl/lanes/mom_unit.v` in `market_regs` (slope = sum (2i - 15) x price[i], 17 edges after a new price, a new price restarts it), `model/mom_model.py` (stepped edge by edge in the market model), `tb_mom_unit`, market_regs M3 / M9, market_probe reads lane M's IND while slopes run and restart |
 | 21 | lane H: jump detector: flag in a register + cool-down in hardware (lane H ignores its decisions for N book changes after a jump) | |
 | 22 | risk checks on decisions: position limit (L, M); H: position, order size, price band, rate limit, kill switch in 1 cycle; limits in RISK (+0x30); SIGNAL = side + qty + price | |
 | 23 | `lane_demo2`: the three strategies on the lane hardware, side by side with the software numbers | |
@@ -262,7 +262,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | 0xF000_0060 | classifier: +0 CLS_LO (RW, symbols 0-15, 2 bits each: 0 L, 1 M, 2 H, 3 ignore), +4 CLS_HI (symbols 16-31), +8 IGN (R, messages dropped as ignore). After reset every stock is ignore. On the bus since Step 13. |
 | 0xF000_0070 | feed control: +0 START (W bit0 1 start / 0 stop), +4 COUNT (RW, max 1024), +8 STATUS (R: bit0 running, bit1 done, [15:8] reserved-type drops, [31:16] bad-checksum drops) |
 | 0xF000_00F0 | system (per core): +0 EXIT (W), +4 ID = 0x48465433, +8 CORE_ID (0 L, 1 M, 2 H) |
-| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND (lane L since Step 19: R [24:0] EMA of (bid + ask) x 256, [28:25] k, [31] valid; W [3:0] k, 3 after reset; M / H read 0), +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +24 TIN, +28 TOUT, +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). All three lanes exist (Step 13). |
+| 0xF000_0100 / 0200 / 0300 | lane L / M / H: +0 STATUS (bit0 changed, [15:8] bid levels, [23:16] ask levels), +4 BID, +8 ASK, +C DEPTH {ask qty, bid qty}, +10 IND (lane L since Step 19: R [24:0] EMA of (bid + ask) x 256, [28:25] k, [31] valid; W [3:0] k, 3 after reset; lane M since Step 20: R [24:0] slope (signed), [29:25] prices in the history, [30] busy, [31] valid; H reads 0), +14 LAST trade, +18 LEVEL (W [8] side [4:0] level; R {qty, price}), +1C CNT {missing, overflow}, +20 CFG ([4:0] stock), +24 TIN, +28 TOUT, +30 RISK, +3C SIGNAL (W 1 buy / 2 sell -> TOUT). All three lanes exist (Step 13). |
 | 0xF000_0F00 | performance counters |
 
 ## 7. To do later (don't lose these)
@@ -336,6 +336,7 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | One cycle counter per core; lane i's stamps use core i's counter | one core restarting its counter doesn't disturb the others (Step 15 decision) |
 | Lane book depths 16 / 8 / 4 (Step 18): one place, `LANE_*_DEPTH` in `mmio_map.vh` | lane L's mean reversion looks at the whole book, lane H only needs the top; LEVEL keeps one layout for all lanes and reads 0 past a lane's depth, so programs can read 16 levels of any lane. Yosys: a 16-level book is ~4,000 LUTs and 16 LUT levels deep (8 levels: ~2,000 and 13), shorter than the core's load -> multiplier path |
 | Lane L's EMA (Step 19): of bid + ask (2 x the middle price), 8 fraction bits, `avg += (x - avg) >>> k`, first value = x; k in IND [3:0] (3 after reset), its own register so `lane_follow()` doesn't reset it | no division; 25 bits hold any value; a falling price rounds down like Python's `>>`; updated on the same edge as STATUS bit0 and TIN, so a program that saw "changed" reads the new average; registered output (one cycle, no long path) |
+| Lane M's slope (Step 20): last 16 values of bid + ask, slope = sum (2i - 15) x price[i] (the least-squares slope x 680, no division), one product per clock through a register (DSP48), 17 edges; a new price restarts the run, the last finished slope stays readable | the trend needs every price of the window, so a running update (like the EMA) doesn't fit; one multiplier used 16 times is small, and the product register keeps the path short; restarting means the slope always belongs to one history (no half-old, half-new sums) |
 | Phase 2 read-out through lane registers (IND), not custom instructions | works on today's cores, no change to the core in Phase 2; custom instructions stay in Phase 3 (Phase 2 decision) |
 | Jump detector: flag + cool-down in hardware | core H has no interrupt before Phase 3; the hardware cool-down needs no polling to be safe (Phase 2 decision) |
 | SIGNAL = side + quantity + price | the size and price-band risk rules need them; 1 / 2 alone still means quantity 1 at the best price (Phase 2 decision) |
