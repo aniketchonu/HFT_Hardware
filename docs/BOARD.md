@@ -207,6 +207,42 @@ Vivado 2025.2, Nexys A7-100T, 50 MHz, three cores:
 put two of the identical program memories into the same block RAMs (one core on each port). The
 build summary knows about this and says `BRAM OK`.
 
+## Results on our board (Step 24, end of Phase 2)
+
+Vivado 2025.2, Nexys A7-100T, 50 MHz, three cores, with all the Phase 2 hardware (book depths
+16 / 8 / 4, EMA unit, slope unit, jump detector, risk checks on every lane):
+
+| Program | Cores | Board output | Bytes |
+|---|---|---|---|
+| `lane_demo2` | L, M, H | each core's text same as the model, both rounds, both runs identical | 1,504 |
+| `lane_demo` | L, M, H | each core's text same as the model (the Step 18 numbers), both runs identical | 1,055 |
+| `tri_hello` | L, M, H | each core's text same as the model, both runs identical | 429 |
+
+| Build | WNS | WHS | LUTs | FFs | RAMB36 | DSP48 |
+|---|---|---|---|---|---|---|
+| 3 cores, Phase 2 (`lane_demo2`, `lane_demo`, `tri_hello`) | +0.144 ns | +0.048 ns | 18,422 | 9,592 | 22 | 37 |
+| 3 cores, Phase 1 (Step 17, for comparison) | +0.146 ns | +0.060 ns | 16,042 | 8,630 | 22 | 36 |
+
+0 latches. The three builds came out the same: only the program in the block RAMs differs.
+The worst path is still a core's own load -> multiplier -> EX/MEM register (now core H's), so
+none of the new lane hardware is the slowest path; the risk checks, the longest new logic,
+have more slack than that. The new DSP is lane M's slope unit.
+
+What `lane_demo2` printed on the board (core L's table, the same as the model to the cycle):
+
+```
+lane  round     changes  taken  rejected  cycles/decision (min..max, average)
+  L   software       16      4         0  58..71, 63
+  L   hardware       20      2         0  42..46, 44
+  M   software       15      4         0  143..168, 152
+  M   hardware       20      4         4  41..54, 48
+  H   software       14      6         0  57..78, 66
+  H   hardware       17      4         5  35..70, 51
+```
+
+`book_demo` (one core) was not run again: `lane_demo` and `lane_demo2` cover the same feed and
+books on all three lanes, and `book_demo` runs on the Phase 2 system in simulation (soc, top_board).
+
 ## Running from Ubuntu (WSL) on Windows
 
 Windows Vivado has no `vivado.exe` on the WSL path; its launcher is `vivado.bat`, which has to
@@ -221,7 +257,18 @@ python.exe scripts/board_check.py --port COM10 --prog book_demo --runs 2
 ```
 
 Use `python.exe` (Windows Python) for `board_check.py`: the COM ports belong to Windows.
-Run everything from the repository folder (`/mnt/d/...`), so `cmd.exe` starts in the same folder.
+Run everything from the repository folder, so `cmd.exe` starts in the same folder. Windows Vivado
+works best on a normal Windows drive: if the repository lives inside Ubuntu (`~/...`), copy it to
+`C:` for the board runs and keep using git in the Ubuntu copy:
+
+```
+mkdir -p /mnt/c/Users/<you>/SI_git && rm -rf /mnt/c/Users/<you>/SI_git/HFT_Hardware
+cp -r ~/HFT_Hardware /mnt/c/Users/<you>/SI_git/ && cd /mnt/c/Users/<you>/SI_git/HFT_Hardware
+```
+
+If `python.exe` isn't found, give the full path of a Windows Python with `pyserial` (for Anaconda:
+`/mnt/c/Users/<you>/anaconda3/python.exe`). Run the three commands one at a time:
+`board_check.py` waits only 30 seconds for the reset button.
 
 **Always give the program name to `program_board.tcl`.** Without it, it loads `board_check`'s
 bitstream, and `board_check.py --prog book_demo` then fails with "HFT board check" on the board's
@@ -347,12 +394,13 @@ python scripts/board_check.py --port COM5 --prog smoke
 
 | What you see | Likely reason |
 |---|---|
-| "Nothing came from the board" | wrong COM port, another program has the port open, bitstream not loaded, or the button wasn't pressed in time |
+| "Nothing came from the board" | wrong COM port, another program has the port open, bitstream not loaded, or the button wasn't pressed in time (30 seconds; just run `board_check.py` again, no need to build or program again) |
 | LED1 stays off | the clock didn't lock, or the reset button is stuck |
 | text arrives but is garbage | wrong baud rate in a terminal program (must be 115200) |
 | the board prints "HFT board check" when you checked another program | `program_board.tcl` was run without the program name, so it loaded `board_check` |
 | the cycle numbers differ by a little | the board does not match the timing model: keep the output, this is exactly what the check is for |
 | `program_board.tcl` finds no board | cable drivers missing (re-run Vivado's installer and tick "Install Cable Drivers"), or the board is off |
+| `build_board.tcl` stops with `can not find channel named "file..."` | an old `build_board.tcl` (Steps 17-23 had this bug); fixed in Step 24 |
 
 ## Notes
 
