@@ -140,6 +140,14 @@ only for a while). The rule is enforced by the hardware, so it holds even when c
 is slow or wrong. After reset N is 0 (jumps are counted, nothing is blocked), so older
 programs are unchanged; a program turns the cool-down on by writing T and N to IND.
 
+Since Step 22 a decision is an order: side, quantity and price (writing just 1 or 2
+is still one share at the best price). Every order goes through its lane's risk checks
+in the same clock cycle as the write: a position limit on every lane, and on lane H
+also a maximum order size, a price band around the middle price and a rate limit (a
+token bucket). The mailbox KILL and lane H's cool-down are rules there too. A rejected
+order isn't stored and doesn't stamp TOUT; the lane counts it and remembers which rules
+it broke. All limits are off after reset.
+
 In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
 C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
 out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
