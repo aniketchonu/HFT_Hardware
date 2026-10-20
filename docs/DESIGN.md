@@ -94,7 +94,7 @@ Each lane is tuned for a different kind of stock:
 | | Lane L (low volatility) | Lane M (mid volatility) | Lane H (high volatility) |
 |---|---|---|---|
 | Strategy | mean reversion: buy/sell when the price moves away from its average | momentum: follow the trend of the last 16 prices | only trade when the spread is wide; after a big jump, cool down |
-| Order book depth | 16 price levels per side | 8 | 4 |
+| Order book depth | 16 price levels per side | 8 | 4 (in place since Step 18) |
 | Special hardware | EMA unit (running average, 1 cycle) | history buffer + multiply-accumulate unit + slope calculator (~16 cycles) | price-jump detector that interrupts the core |
 | Risk | position limit | position limit | 5 rules in 1 cycle: position, order size, price band, rate limit, kill switch |
 | Core | 5-stage RV32IM | 5-stage RV32IM | 3-stage RV32IM with interrupts |
