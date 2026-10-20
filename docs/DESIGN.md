@@ -115,6 +115,13 @@ cores with a "kill" broadcast, cycle counters per lane, and one output merger th
 sends what the cores print over the UART, whole lines at a time, each tagged with its
 lane.
 
+Each core uses its own lane's registers; core L also starts the feed and sets the
+class table, and may use another lane once that lane's core has finished. So no two
+cores ever touch the same register, and nothing on the market has to wait. Each core
+has its own cycle counter, and its lane's time stamps use it. The three cores' text
+goes out on one UART in whole pieces: "L: ", "M: " or "H: " in front, so a reader (or
+`scripts/board_check.py`) can always tell who said what.
+
 In Phase 1 each lane follows one stock: the class table may send several stocks to a
 lane, but its order book keeps the one it was told to follow. When a lane's queue is
 full, the feed waits rather than drop a message, because a lost cancel or trade would
