@@ -89,7 +89,7 @@ foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/peri
            rtl/mmio/mailbox3.v rtl/mem/shared_ram.v rtl/mem/arbiter3.v
            rtl/feed/feed_bram.v rtl/feed/msg_parser.v rtl/feed/feed_unit.v
            rtl/feed/classifier.v rtl/feed/dispatcher.v rtl/feed/market_lanes.v
-           rtl/orderbook/book_side.v rtl/orderbook/order_book.v rtl/lanes/ema_unit.v rtl/lanes/mom_unit.v rtl/top/hft_soc.v rtl/top/top_board.v} {
+           rtl/orderbook/book_side.v rtl/orderbook/order_book.v rtl/lanes/ema_unit.v rtl/lanes/mom_unit.v rtl/lanes/jump_unit.v rtl/top/hft_soc.v rtl/top/top_board.v} {
     lappend src [file join $root $f]
 }
 read_verilog $src
