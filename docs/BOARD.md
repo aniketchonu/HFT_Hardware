@@ -305,6 +305,28 @@ With its own core, each lane now sees 16 to 19 of its book's changes (one core g
 round three lanes saw 7 each, `lanes_check`). Lane M's slope costs about 130 cycles
 per decision in software; that is what the MAC unit of a later phase is for.
 
+## Software vs lane hardware (Step 23)
+
+`sw/programs/lane_demo2` plays the demo feed twice on all three cores: round 1 with the
+strategies in software (like lane_demo), round 2 on the lane hardware (EMA unit, slope
+unit, jump detector) with the risk checks on. Core L prints both rounds side by side.
+What the model says core L prints at the end:
+
+```
+lane  round     changes  taken  rejected  cycles/decision (min..max, average)
+  L   software       16      4         0  58..71, 63
+  L   hardware       20      2         0  42..46, 44
+  M   software       15      4         0  143..168, 152
+  M   hardware       20      4         4  41..54, 48
+  H   software       14      6         0  57..78, 66
+  H   hardware       17      4         5  35..70, 51
+lane demo 2: PASS (6 books = Python model)
+```
+
+"rejected" are orders the lane's risk checks turned down (position limit 4 on every
+lane; lane H also size 1, a price band, 2 orders then one every 200 cycles, and its
+cool-down after a jump). Same commands as lane_demo, with `lane_demo2`.
+
 ## One core, three lanes (Step 13)
 
 `sw/programs/lanes_check` sends stock 3 to lane L, 6 to lane M and 9 to lane H, plays the
