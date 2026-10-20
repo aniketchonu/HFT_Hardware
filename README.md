@@ -15,7 +15,7 @@ rtl/mem/       instruction and data memory (block RAM), shared RAM + 3-way arbit
 rtl/periph/    UART, output merger (three cores, one UART)
 rtl/feed/      feed memory, message parser, feed unit, classifier, dispatcher, market_lanes (the 3 lanes)
 rtl/orderbook/ order book
-rtl/lanes/     each lane's own hardware (Phase 2): ema_unit.v (lane L)
+rtl/lanes/     each lane's own hardware (Phase 2): ema_unit.v (lane L), mom_unit.v (lane M)
 rtl/lane/      per-lane hardware (EMA, MAC, jump detector)
 rtl/risk/      risk checks
 rtl/mmio/      MMIO devices: per core UART register, cycle counter, SYS; market_regs.v (feed, class table, lanes); mailbox3.v
@@ -127,7 +127,7 @@ Phase 1 (three lanes, each with its own queue, order book and core):
 Phase 2 (each lane gets hardware for its own strategy):
 - [x] Step 18: book depths per lane: L 16 levels, M 8, H 4
 - [x] Step 19: lane L: EMA unit, the running average of the price in hardware, updated in one cycle on every book change; core L reads it from IND
-- [ ] Step 20: lane M: price history + multiply-accumulate + slope
+- [x] Step 20: lane M: history of the last 16 prices and their slope, worked out by a multiply-accumulate unit in 17 cycles after every new price; core M reads it from IND
 - [ ] Step 21: lane H: jump detector with a hardware cool-down
 - [ ] Step 22: risk checks on every decision (5 rules on lane H)
 - [ ] Step 23: `lane_demo2`, the strategies on the new hardware vs the software numbers
