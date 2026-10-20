@@ -34,8 +34,17 @@
 //     +20 CFG    (RW) [4:0] the stock the lane's book follows (writing it empties that book)
 //     +24 TIN    (R)  the lane's core's cycle counter [31:0] when its book last changed
 //     +28 TOUT   (R)  ... when its last decision was written
-//     +3C SIGNAL (W)  1 buy / 2 sell: stored and TOUT stamped; other values (and
-//                     everything while KILL is set) ignored. (R) last decision
+//     +2C REJ    (R)  the rules the last rejected decision broke (Step 22, risk_check.v):
+//                     bit0 position, 1 size, 2 band, 3 rate, 4 kill, 5 cooling
+//     +30 RISK   (RW) [7:0] position limit; lane H also [15:8] max quantity, [31:16]
+//                     price band (ticks from the middle price); 0 = off (after reset)
+//     +34 RATE   (RW) lane H: [7:0] tokens, [31:16] cycles per token back; 0 = off
+//     +38 POS    (R)  [15:0] position (signed), [31:16] rejected decisions
+//     +3C SIGNAL (W)  a decision: [1:0] 1 buy / 2 sell, [7:2] 0, [15:8] quantity (0 = 1),
+//                     [31:16] price (0 = the best price). It goes through the lane's
+//                     risk checks; only an accepted one is stored and stamps TOUT. A
+//                     value that isn't a decision is ignored. (R) last accepted decision
+//                     Feed START: positions, rejects and tokens back to their start
 // Starting the feed (START bit0 = 1) empties all three books and clears their
 // STATUS bit0. The class table should be written before the feed starts.
 //
@@ -91,7 +100,8 @@ module market_regs #(
     localparam [7:0]  O_STATUS = `LANE_STATUS_OFF, O_BID = `LANE_BID_OFF, O_ASK = `LANE_ASK_OFF,
                       O_DEPTH = `LANE_DEPTH_OFF, O_IND = `LANE_IND_OFF, O_LAST = `LANE_LAST_OFF,
                       O_LEVEL = `LANE_LEVEL_OFF, O_CNT = `LANE_CNT_OFF, O_CFG = `LANE_CFG_OFF,
-                      O_TIN = `LANE_TIN_OFF, O_TOUT = `LANE_TOUT_OFF, O_SIGNAL = `LANE_SIGNAL_OFF;
+                      O_TIN = `LANE_TIN_OFF, O_TOUT = `LANE_TOUT_OFF, O_SIGNAL = `LANE_SIGNAL_OFF,
+                      O_RISK = `LANE_RISK_OFF, O_RATE = `LANE_RATE_OFF, O_POS = `LANE_POS_OFF, O_REJ = `LANE_REJ_OFF;
     localparam [7:0]  O_START = `FEED_START_OFF, O_FSTATUS = `FEED_STATUS_OFF;
     localparam [7:0]  O_CLS_LO = `CLS_LO_OFF, O_CLS_HI = `CLS_HI_OFF, O_CLS_IGN = `CLS_IGN_OFF;
 
@@ -150,7 +160,7 @@ module market_regs #(
     wire        jmp_cooling;
 
     // ---------------- the three lane register blocks ----------------
-    reg  [5:0]  signal;                 // 2 bits per lane
+    reg  [95:0] signal;                 // the last accepted decision of each lane (32 bits each)
     reg  [95:0] t_in, t_out;            // 32 bits per lane
     reg  [2:0]  changed;
     wire [2:0]  use_l;                  // lane i is driven by core L's bus (borrowed)
@@ -173,9 +183,26 @@ module market_regs #(
             assign p_wdata[32*g +: 32] = src_l ? wdata[31:0] : wdata[32*g +: 32];
             assign cfg_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_CFG);
             assign lvl_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_LEVEL);
-            assign sig_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_SIGNAL) && !kill &&
-                                    !(g == 2 && jmp_cooling) &&       // lane H cooling down after a jump
-                                    (p_wdata[32*g +: 32] == 32'd1 || p_wdata[32*g +: 32] == 32'd2);
+            // a decision goes through the lane's risk checks (Step 22); only an accepted
+            // one is stored and stamps TOUT (KILL and lane H's cool-down are rules there)
+            wire        sig_try = p_hit[g] && p_wen && (p_a[7:0] == O_SIGNAL);
+            wire        acc;
+            wire [31:0] rk_risk, rk_rate;
+            wire signed [15:0] rk_pos;
+            wire [15:0] rk_rej;
+            wire [5:0]  rk_reason, rk_now;
+            wire        rk_order;
+            risk_check #(.FULL(g == 2)) u_risk (
+                .clk(clk), .rst(rst), .clear(feed_go),
+                .sig_wr(sig_try), .wdata(p_wdata[32*g +: 32]),
+                .bid(bbp[16*g +: 16]), .ask(bap[16*g +: 16]),
+                .kill(kill), .cooling((g == 2) ? jmp_cooling : 1'b0),
+                .risk_wr(p_hit[g] && p_wen && (p_a[7:0] == O_RISK)),
+                .rate_wr(p_hit[g] && p_wen && (p_a[7:0] == O_RATE)),
+                .cfg_wdata(p_wdata[32*g +: 32]),
+                .is_order(rk_order), .accept(acc), .reasons(rk_now),
+                .risk(rk_risk), .rate(rk_rate), .pos(rk_pos), .rejects(rk_rej), .last_reason(rk_reason));
+            assign sig_wr[g]      = acc;
             assign status_read[g] = p_hit[g] && p_ren && p_stb && (p_a[7:0] == O_STATUS);
             assign ind_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_IND);
             assign book_clear[g]  = feed_go || cfg_wr[g];
@@ -196,7 +223,11 @@ module market_regs #(
                     O_CFG:    r = {27'b0, sym[5*g +: 5]};
                     O_TIN:    r = t_in[32*g +: 32];
                     O_TOUT:   r = t_out[32*g +: 32];
-                    O_SIGNAL: r = {30'b0, signal[2*g +: 2]};
+                    O_SIGNAL: r = signal[32*g +: 32];
+                    O_RISK:   r = rk_risk;
+                    O_RATE:   r = rk_rate;
+                    O_POS:    r = {rk_rej, rk_pos};
+                    O_REJ:    r = {26'b0, rk_reason};
                     default:  r = 32'h0;
                 endcase
             end
@@ -215,13 +246,13 @@ module market_regs #(
     always @(posedge clk) begin
         if (rst) begin
             sym <= 15'd0; changed <= 3'b000; rd_side <= 3'b000; rd_idx <= 15'd0; ema_k <= `EMA_K_RESET;
-            signal <= 6'd0; t_in <= 96'd0; t_out <= 96'd0;
+            signal <= 96'd0; t_in <= 96'd0; t_out <= 96'd0;
         end else begin
             if (ind_wr[0]) ema_k <= p_wdata[3:0];
             for (l = 0; l < 3; l = l + 1) begin
                 if (cfg_wr[l]) sym[5*l +: 5] <= p_wdata[32*l +: 5];
                 if (lvl_wr[l]) begin rd_side[l] <= p_wdata[32*l + 8]; rd_idx[5*l +: 5] <= p_wdata[32*l +: 5]; end
-                if (sig_wr[l]) begin signal[2*l +: 2] <= p_wdata[32*l +: 2]; t_out[32*l +: 32] <= cycle[32*l +: 32]; end
+                if (sig_wr[l]) begin signal[32*l +: 32] <= p_wdata[32*l +: 32]; t_out[32*l +: 32] <= cycle[32*l +: 32]; end
                 if (updated[l]) t_in[32*l +: 32] <= cycle[32*l +: 32];
                 if (book_clear[l])         changed[l] <= 1'b0;
                 else if (updated[l])       changed[l] <= 1'b1;   // a new change wins over a read
