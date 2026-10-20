@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H  # noqa: E402
 from market_model import LOAD_EDGE as MARKET_LOAD_EDGE, STORE_EDGE as MARKET_STORE_EDGE  # noqa: E402
 from market_model import Market, owns as market_owns  # noqa: E402
+from mailbox_model import Mailbox, owns as mailbox_owns  # noqa: E402
 
 MASK32 = 0xFFFF_FFFF
 REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
@@ -160,14 +161,19 @@ class ISS:
         self.cycle_base = 0            # cycle counter model (see CYCLE_READ_OFFSET)
         self.cycle_hi = 0
         self.restarts = []             # edges where the program restarted the counter
-        self.t_out = 0                 # TOUT register (a decision was written to SIGNAL)
+        self.t_out = 0                 # TOUT register (no market attached: stays 0)
         self.market = None             # optional market_model.Market: feed unit + order book (Step 10)
+        self.core_id = 0               # 0 L, 1 M, 2 H (Step 15: SYS CORE_ID, my lane)
+        self.mailbox = Mailbox()       # messages between cores (shared by model/multi_iss.py)
         self.shared = None             # optional list of words: the shared RAM (Step 14, model/multi_iss.py)
         self.extra_cycles = 0          # cycles this core waited for the shared RAM (set by multi_iss.py)
 
     def attach_market(self, feed_words):
-        """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed"""
+        """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed.
+        One core alone (core L): cores M and H don't run, so core L may use their lanes."""
         self.market = Market(feed_words)
+        self.market.bases[0] = self.counter_base
+        self.market.owner_done = (lambda lane, e: lane != 0)
         return self.market
 
     def counter_base(self, edge):
@@ -224,14 +230,20 @@ class ISS:
             return self.cycle_hi
         if addr == H.ADDR_SYS + H.SYS_ID_OFF:
             return H.SYS_ID_VALUE
+        if addr == H.ADDR_SYS + H.SYS_CORE_ID_OFF:
+            return self.core_id
         if is_shared(addr):
             return self.shared[shared_index(addr)] if self.shared is not None else 0
+        s = self.model_cycles() + MARKET_LOAD_EDGE
+        if mailbox_owns(addr):
+            return self.mailbox.read(self.core_id, addr, s) & MASK32
         if self.market is not None:
-            s = self.model_cycles() + MARKET_LOAD_EDGE
             if market_owns(addr):
-                return self.market.read(addr, s, self.counter_base) & MASK32
+                return self.market.read(addr, s, self.core_id) & MASK32
             if addr == H.ADDR_CYCLE + H.CYCLE_TIN_OFF:
-                return self.market.t_in(s, self.counter_base) & MASK32
+                return self.market.t_in(self.core_id, s) & MASK32
+            if addr == H.ADDR_CYCLE + H.CYCLE_TOUT_OFF:
+                return self.market.tout[self.core_id] & MASK32
         if addr == H.ADDR_CYCLE + H.CYCLE_TOUT_OFF:
             return self.t_out & MASK32
         return 0
@@ -247,10 +259,14 @@ class ISS:
         elif is_shared(addr):
             if self.shared is not None:
                 self.shared[shared_index(addr)] = value
+        elif mailbox_owns(addr):
+            t = self.model_cycles() + MARKET_STORE_EDGE + self.store_delay()
+            self.mailbox.write(self.core_id, addr, value, t)
+            if self.market is not None and self.mailbox.kill_at is not None:
+                self.market.kill_at = self.mailbox.kill_at
         elif self.market is not None and market_owns(addr):
             t = self.model_cycles() + MARKET_STORE_EDGE + self.store_delay()
-            if self.market.write(addr, value, t, self.counter_base) == "stamp_out":
-                self.t_out = (t - 1) - self.counter_base(t - 1)
+            self.market.write(addr, value, t, self.core_id)
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
             self.result.exit_code = value
             self.result.reason = "exit"
