@@ -90,7 +90,8 @@ module market_lanes #(
     output wire [47:0]  rd_qty,
 
     output wire         running,
-    output wire         done
+    output wire         done,
+    output wire [31:0]  feed_status     // the feed STATUS register (for reads by any core, Step 15)
 );
     localparam [7:0] OFF_START = `FEED_START_OFF;
     localparam [7:0] OFF_STATUS = `FEED_STATUS_OFF;
@@ -100,6 +101,7 @@ module market_lanes #(
     // ---------------- feed unit ----------------
     wire [31:0] f_rdata;
     wire        m_valid, m_ready, m_side, f_stamp, f_running, f_done;
+    wire [31:0] f_status;
     wire [1:0]  m_type;
     wire [4:0]  m_sym;
     wire [15:0] m_oid, m_price, m_qty;
@@ -109,7 +111,7 @@ module market_lanes #(
         .reg_wen(reg_wen), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_rdata(f_rdata),
         .msg_valid(m_valid), .msg_ready(m_ready), .msg_type(m_type), .msg_side(m_side),
         .msg_sym(m_sym), .msg_oid(m_oid), .msg_price(m_price), .msg_qty(m_qty),
-        .stamp_in(f_stamp), .running(f_running), .done(f_done));
+        .stamp_in(f_stamp), .running(f_running), .done(f_done), .status(f_status));
 
     // ---------------- classifier + dispatcher ----------------
     wire [1:0]  cls;
@@ -164,5 +166,6 @@ module market_lanes #(
     wire q_all_empty = &q_empty;
     assign running   = f_running || !q_all_empty;
     assign done      = f_done && q_all_empty;
-    assign reg_rdata = (reg_addr == OFF_STATUS[3:0]) ? {f_rdata[31:2], done, running} : f_rdata;
+    assign feed_status = {f_status[31:2], done, running};
+    assign reg_rdata = (reg_addr == OFF_STATUS[3:0]) ? feed_status : f_rdata;
 endmodule
