@@ -53,6 +53,8 @@
 #define LANE_ASK_OFF         0x8u
 #define LANE_DEPTH_OFF       0xCu
 #define LANE_IND_OFF         0x10u
+#define EMA_K_RESET          0x3u
+#define EMA_FRAC             0x8u
 #define LANE_LAST_OFF        0x14u
 #define LANE_LEVEL_OFF       0x18u
 #define LANE_CNT_OFF         0x1Cu
