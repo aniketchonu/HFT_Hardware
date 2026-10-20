@@ -146,6 +146,27 @@ HAL_INLINE uint32_t book_level(uint32_t side, uint32_t level) {
 }
 HAL_INLINE void     book_signal(uint32_t decision) { mmio_write(ADDR_LANE_L + LANE_SIGNAL_OFF, decision); }
 
+/* ---- three cores (Step 15) ---- */
+/* which core this is: 0 L, 1 M, 2 H (all three can run the same program) */
+HAL_INLINE uint32_t core_id(void) { return mmio_read(ADDR_SYS + SYS_CORE_ID_OFF); }
+
+/* mailbox: one slot per (sender, receiver); the bits in mb_status() say which have news */
+#define MB_KILL 8u
+HAL_INLINE void     mb_send(uint32_t to, uint32_t value) { mmio_write(ADDR_MAILBOX + 4u * to, value); }
+HAL_INLINE uint32_t mb_status(void) { return mmio_read(ADDR_MAILBOX + MB_STATUS_OFF); }
+/* the last message from core `from` (reading it clears its bit in mb_status) */
+HAL_INLINE uint32_t mb_read(uint32_t from) { return mmio_read(ADDR_MAILBOX + 4u * from); }
+/* wait for a message from core `from` and return it */
+HAL_INLINE uint32_t mb_wait(uint32_t from) {
+    while (!(mb_status() & (1u << from))) { }
+    return mb_read(from);
+}
+/* KILL: from now on every lane ignores decisions (until reset) */
+HAL_INLINE void     mb_kill(void) { mmio_write(ADDR_MAILBOX + MB_STATUS_OFF, 1u); }
+
+/* shared RAM: 256 words all three cores see (word accesses only) */
+#define SHARED(i) REG32(ADDR_SHARED + 4u * (i))
+
 /* ---- system ---- */
 HAL_INLINE void sys_exit(uint32_t code) {
     mmio_write(ADDR_SYS + SYS_EXIT_OFF, code);
