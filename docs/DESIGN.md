@@ -133,6 +133,13 @@ cycles): sum of (2i - 15) x price[i], oldest first. Positive means rising. A new
 price in the middle starts it again, so the slope always belongs to one window.
 Core M reads it from the lane's IND register.
 
+Since Step 21 lane H watches its own book for jumps: when bid + ask moves by more
+than a threshold T from one change to the next, the hardware counts a jump and, for
+the next N book changes, ignores lane H's decisions (like KILL, but for one lane and
+only for a while). The rule is enforced by the hardware, so it holds even when core H
+is slow or wrong. After reset N is 0 (jumps are counted, nothing is blocked), so older
+programs are unchanged; a program turns the cool-down on by writing T and N to IND.
+
 In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
 C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
 out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
