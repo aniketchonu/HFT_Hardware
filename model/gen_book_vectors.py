@@ -20,6 +20,8 @@ Writes tb/vectors/book/:
                          6 in lane M, 9 in lane H, each book at its lane's depth (16 / 8 / 4),
                          written with 16 levels per side (past a lane's depth: 0 0)
     lane_ema_L.txt       lane L's EMA at the end of that run (Step 19, k 3): "valid avg" (hex)
+    lane_mom_M.txt       lane M's history + slope at the end (Step 20): "valid count slope" (hex,
+                         slope as 25-bit two's complement), the last run finished
 Same seed -> same files on every machine. Needs tb/vectors/feed_test (made by
 model/gen_feed_vectors.py, which this script runs first if it's missing).
 """
@@ -33,6 +35,7 @@ from book_model import ADD, CANCEL, TRADE, Book            # noqa: E402
 from feed_model import run_feed                            # noqa: E402
 import hw_defs as H                                        # noqa: E402
 from ema_model import K_RESET, ema_step                    # noqa: E402
+from mom_model import Mom                                  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/book"
@@ -103,15 +106,21 @@ def main():
     for name, sym, depth in (("L", 3, H.LANE_L_DEPTH), ("M", 6, H.LANE_M_DEPTH), ("H", 9, H.LANE_H_DEPTH)):
         b = Book(depth=depth, sym=sym)
         avg, valid = 0, False
+        mom = Mom()
         with open(OUT / f"lane_exp_{name}.txt", "w", newline="\n") as f:
             f.write(f"{len(fed)} {sum(1 for _, m in fed if m.symbol == sym)}\n")
             for _, m in fed:
                 if b.apply(m.mtype, m.side, m.symbol, m.price, m.qty):
                     bp, _, ap, _ = b.best()
                     avg, valid = ema_step(avg, valid, bp, ap, K_RESET)
+                    mom.edge(False, True, bp, ap)
                 f.write(b.snapshot_line(pad=H.BOOK_MAX_DEPTH) + "\n")
         if name == "L":
             (OUT / "lane_ema_L.txt").write_text(f"{int(valid):x} {avg:07x}\n")
+        if name == "M":
+            for _ in range(20):                                  # let the last run finish
+                mom.edge(False, False, 0, 0)
+            (OUT / "lane_mom_M.txt").write_text(f"{int(mom.valid):x} {mom.count:x} {mom.slope & 0x1FFFFFF:07x}\n")
         print(f"lane {name} (stock {sym}, depth {depth}): {len(b.bids)} bid / {len(b.asks)} ask levels, "
               f"overflow {b.overflow}, missing {b.missing}")
 
