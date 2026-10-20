@@ -16,6 +16,9 @@ Writes tb/vectors/book/:
     feed_syms.lst        the symbols tb_feed_book follows, one run of the feed each
     feed_exp_s<S>.txt    for each of those symbols: the book (DEPTH 8) after each message
                          the feed unit hands over (the feed of tb/vectors/feed_test/feed.hex)
+    lane_exp_<L|M|H>.txt the same for the lanes of tb_market_regs (Step 18): stock 3 in lane L,
+                         6 in lane M, 9 in lane H, each book at its lane's depth (16 / 8 / 4),
+                         written with 16 levels per side (past a lane's depth: 0 0)
 Same seed -> same files on every machine. Needs tb/vectors/feed_test (made by
 model/gen_feed_vectors.py, which this script runs first if it's missing).
 """
@@ -27,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from book_model import ADD, CANCEL, TRADE, Book            # noqa: E402
 from feed_model import run_feed                            # noqa: E402
+import hw_defs as H                                        # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/book"
@@ -93,6 +97,16 @@ def main():
                 f.write(b.snapshot_line() + "\n")
         print(f"feed symbol {sym}: {b.updates} messages, {len(b.bids)} bid / {len(b.asks)} ask levels at the end, "
               f"overflow {b.overflow}, missing {b.missing}, best {b.best()}")
+    # the three lanes at their own depths (tb_market_regs)
+    for name, sym, depth in (("L", 3, H.LANE_L_DEPTH), ("M", 6, H.LANE_M_DEPTH), ("H", 9, H.LANE_H_DEPTH)):
+        b = Book(depth=depth, sym=sym)
+        with open(OUT / f"lane_exp_{name}.txt", "w", newline="\n") as f:
+            f.write(f"{len(fed)} {sum(1 for _, m in fed if m.symbol == sym)}\n")
+            for _, m in fed:
+                b.apply(m.mtype, m.side, m.symbol, m.price, m.qty)
+                f.write(b.snapshot_line(pad=H.BOOK_MAX_DEPTH) + "\n")
+        print(f"lane {name} (stock {sym}, depth {depth}): {len(b.bids)} bid / {len(b.asks)} ask levels, "
+              f"overflow {b.overflow}, missing {b.missing}")
 
 
 if __name__ == "__main__":
