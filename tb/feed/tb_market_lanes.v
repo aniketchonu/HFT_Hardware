@@ -132,14 +132,14 @@ module tb_market_lanes;
                 if (ovf[16*lane +: 16] !== e_ov || miss[16*lane +: 16] !== e_ms || last_trade[16*lane +: 16] !== e_lt)
                     fail("ML1 counters / last trade differ");
             end
-            for (j = 0; j < 8; j = j + 1) begin
+            for (j = 0; j < 16; j = j + 1) begin
                 r = $fscanf(efd, "%h %h", v1, v2);
-                rd_side[lane] = 1'b0; rd_idx[5*lane +: 5] = j; #0.1;
+                rd_side[lane] = 1'b0; rd_idx[5*lane +: 5] = j; #0.01;
                 if (rd_px[16*lane +: 16] !== v1 || rd_qty[16*lane +: 16] !== v2) fail("ML1 bid level differs");
             end
-            for (j = 0; j < 8; j = j + 1) begin
+            for (j = 0; j < 16; j = j + 1) begin
                 r = $fscanf(efd, "%h %h", v1, v2);
-                rd_side[lane] = 1'b1; rd_idx[5*lane +: 5] = j; #0.1;
+                rd_side[lane] = 1'b1; rd_idx[5*lane +: 5] = j; #0.01;
                 if (rd_px[16*lane +: 16] !== v1 || rd_qty[16*lane +: 16] !== v2) fail("ML1 ask level differs");
             end
         end
