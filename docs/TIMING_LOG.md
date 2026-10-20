@@ -178,3 +178,29 @@ because of a new slow path. The `explore` build option was not needed.
 **For Phase 2:** the margin is now 0.15 ns. New lane hardware should keep its own paths short (a
 register between the lane unit and the bus read mux costs a cycle but no timing). If a build goes
 negative: first `-tclargs <prog> explore`; then the T1 options (MUL in 2 cycles; 40 MHz).
+
+---
+
+## Step 24 check: the Phase 2 hardware (end of Phase 2)
+
+**Status:** OK, no new failure
+**Build:** Step 24, `build_board.tcl -tclargs lane_demo2` / `lane_demo` / `tri_hello`, Vivado 2025.2
+
+| | Step 17, 3 cores (Phase 1) | Step 24, 3 cores (Phase 2) |
+|---|---|---|
+| WNS | +0.146 ns | **+0.144 ns** |
+| WHS (hold) | +0.060 ns | +0.048 ns |
+| LUTs / FFs | 16,042 / 8,630 | 18,422 / 9,592 |
+| RAMB36 / DSP48 / latches | 22 / 36 / 0 | 22 / 37 / 0 |
+| worst path | `c[0].u_dmem/mem_reg_1` -> `c[0].cpu/EX_MEM_inst/MEM_ALU_Result_reg[25]/D` | `c[2].u_dmem/mem_reg_3` -> `c[2].cpu/EX_MEM_inst/MEM_ALU_Result_reg[21]/D` |
+
+The worst path is still a core's own load -> forwarding -> multiplier -> EX/MEM register, now in
+core H instead of core L (a different placement). The Phase 2 hardware (EMA unit, slope unit with
+its DSP, jump detector, risk checks) added about 2,400 LUTs and 1,000 flip-flops but no slower path.
+The risk check on lane H was the one we watched (about 19 logic levels by estimate, from the SIGNAL
+write data through the price band compare to the accept signal); it has more slack than the core's
+path. Registering every lane unit's output (the Phase 2 rule) kept the units off the bus read mux's
+path. The `explore` build option was not needed.
+
+**For Phase 3:** the margin is still about 0.15 ns and it is the core's own path. Phase 3 changes the
+cores, so that is where timing will move. The T1 options (MUL in 2 cycles; 40 MHz) still apply.
