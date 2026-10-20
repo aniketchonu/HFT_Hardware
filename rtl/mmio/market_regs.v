@@ -20,7 +20,10 @@
 //     +10 IND    lane L (Step 19, rtl/lanes/ema_unit.v): (R) [24:0] running average of
 //                     (bid + ask) x 256, [28:25] k, [31] 1 = the average has a value;
 //                     (W) [3:0] k, how slowly the average follows (3 after reset;
-//                     writing it doesn't empty the book). Lanes M / H: reads 0 (Phase 2)
+//                     writing it doesn't empty the book).
+//                     lane M (Step 20, rtl/lanes/mom_unit.v): (R) [24:0] slope of the
+//                     last 16 prices (signed), [29:25] prices in the history, [30] busy,
+//                     [31] a slope has finished. Lane H: reads 0 (Phase 2)
 //     +14 LAST   (R)  price of the last trade of the lane's stock
 //     +18 LEVEL  (W)  [8] side, [4:0] level -> (R) [15:0] price, [31:16] qty of that level
 //     +1C CNT    (R)  [15:0] overflow, [31:16] missing
@@ -127,6 +130,15 @@ module market_regs #(
         .clk(clk), .rst(rst), .clear(book_clear[0]), .k(ema_k), .upd(updated[0]),
         .bid(bbp[15:0]), .ask(bap[15:0]), .avg(ema_avg), .valid(ema_valid));
 
+    // ---------------- lane M's history + slope unit (Step 20) ----------------
+    wire signed [24:0] mom_slope;
+    wire [4:0]  mom_count;
+    wire        mom_busy, mom_valid;
+    mom_unit u_mom (
+        .clk(clk), .rst(rst), .clear(book_clear[1]), .upd(updated[1]),
+        .bid(bbp[31:16]), .ask(bap[31:16]),
+        .slope(mom_slope), .count(mom_count), .busy(mom_busy), .valid(mom_valid));
+
     // ---------------- the three lane register blocks ----------------
     reg  [5:0]  signal;                 // 2 bits per lane
     reg  [95:0] t_in, t_out;            // 32 bits per lane
@@ -164,7 +176,8 @@ module market_regs #(
                     O_BID:    r = {16'b0, bbp[16*g +: 16]};
                     O_ASK:    r = {16'b0, bap[16*g +: 16]};
                     O_DEPTH:  r = {baq[16*g +: 16], bbq[16*g +: 16]};
-                    O_IND:    r = (g == 0) ? {ema_valid, 2'b0, ema_k, ema_avg} : 32'h0;
+                    O_IND:    r = (g == 0) ? {ema_valid, 2'b0, ema_k, ema_avg} :
+                                  (g == 1) ? {mom_valid, mom_busy, mom_count, mom_slope} : 32'h0;
                     O_LAST:   r = {16'b0, last[16*g +: 16]};
                     O_LEVEL:  r = {rd_qty[16*g +: 16], rd_px[16*g +: 16]};
                     O_CNT:    r = {miss[16*g +: 16], ovf[16*g +: 16]};
