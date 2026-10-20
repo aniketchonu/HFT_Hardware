@@ -54,7 +54,8 @@ module feed_unit #(
 
     output wire        stamp_in,
     output reg         running,
-    output reg         done
+    output reg         done,
+    output wire [31:0] status           // the STATUS register, whatever reg_addr says (Step 15)
 );
     localparam [7:0] OFF_START  = `FEED_START_OFF;
     localparam [7:0] OFF_COUNT  = `FEED_COUNT_OFF;
@@ -126,10 +127,12 @@ module feed_unit #(
         end
     end
 
+    assign status = {bad_chk, bad_type, 6'b0, done, running};
+
     always @(*) begin
         case (reg_addr)
             R_COUNT:  reg_rdata = {{(31 - AW){1'b0}}, count};
-            R_STATUS: reg_rdata = {bad_chk, bad_type, 6'b0, done, running};
+            R_STATUS: reg_rdata = status;
             default:  reg_rdata = 32'h0;
         endcase
     end
