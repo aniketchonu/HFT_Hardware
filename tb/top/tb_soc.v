@@ -31,7 +31,8 @@
 // book_demo, lanes_check (core L alone; the cores that don't run count as finished,
 // so core L may use their lanes), tri_hello (all three: mailbox ring, shared RAM,
 // a lane each, KILL; Step 15), lane_demo (all three, each core trades its own
-// lane with its own strategy; Step 16).
+// lane with its own strategy; Step 16), lane_demo2 (the same in software and then on
+// the lane hardware: EMA, slope, jump detector, risk checks; Step 23).
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
