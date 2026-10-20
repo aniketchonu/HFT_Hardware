@@ -122,6 +122,14 @@ has its own cycle counter, and its lane's time stamps use it. The three cores' t
 goes out on one UART in whole pieces: "L: ", "M: " or "H: " in front, so a reader (or
 `scripts/board_check.py`) can always tell who said what.
 
+In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
+C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
+out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
+out a few book changes after a jump. Each lane keeps a position and never goes past
+4 either way. The numbers this prints (how many book changes each core saw, how many
+cycles from a book change to the decision) are the "before" numbers for the lane
+hardware of the later phases.
+
 In Phase 1 each lane follows one stock: the class table may send several stocks to a
 lane, but its order book keeps the one it was told to follow. When a lane's queue is
 full, the feed waits rather than drop a message, because a lost cancel or trade would
