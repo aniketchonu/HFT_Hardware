@@ -6,8 +6,8 @@
 // it, the parts that only exist on the board: the 100 -> 50 MHz clock, the reset
 // button + clock-lock synchroniser, which UART pin is which, and the LEDs. It runs
 // the programs that go on the board, board_check, benchmarks (Step 7), book_demo
-// (Step 10: feed unit + order book) on core L alone, and tri_hello (Step 15) on all
-// three cores, each one twice: the memories are loaded once, like the bitstream
+// (Step 10: feed unit + order book) on core L alone, tri_hello (Step 15) and
+// lane_demo (Step 16) on all three cores, each one twice: the memories are loaded once, like the bitstream
 // does, and the second run starts with a press of the reset button, like you would
 // on the board. (The board build runs only the cores a program has; here the
 // testbench switches cores on and off with a force on hft_soc's core_on.)
@@ -277,6 +277,15 @@ module tb_top_board;
         press_button;
         load_prog("tri_hello");
         if (cores !== 3'b111) fail("tri_hello should run on all three cores");
+        run_once(1);
+        press_button;
+        run_once(2);
+
+        // the three-lane demo (Step 16): every core trades its own lane; the second
+        // run must print the same (same feed, same timing, same decisions)
+        press_button;
+        load_prog("lane_demo");
+        if (cores !== 3'b111) fail("lane_demo should run on all three cores");
         run_once(1);
         press_button;
         run_once(2);
