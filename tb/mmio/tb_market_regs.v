@@ -12,7 +12,7 @@
 // one cycle of en + wen; a load is en + ren with rd_strobe in the one cycle its
 // data is taken. The cycle counter input is a counter in this testbench. The feed
 // is tb/vectors/feed_test/feed.hex; the books at the end of a run come from the
-// Python models (tb/vectors/book/feed_exp_s<stock>.txt, last line).
+// Python models (tb/vectors/book/lane_exp_<lane>.txt, last line; lane depths 16 / 8 / 4).
 //
 // Tests:
 //   M1 reset: every register reads 0 except the class table (all 3 = ignore);
@@ -44,7 +44,7 @@
 `timescale 1ns/1ps
 
 module tb_market_regs;
-    localparam T = 10, DEPTH = 8;
+    localparam T = 10, DEPTH = 16;     // levels read per side: the deepest lane (Step 18)
     localparam [31:0] FEED = 32'hF000_0070, CLS = 32'hF000_0060;
 
     reg clk = 0;
@@ -148,11 +148,12 @@ module tb_market_regs;
         $sformat(fname, "%0s/feed_test/feed.hex", vec_dir);
         $readmemh(fname, feed_buf);
         for (i = 0; i < 1024; i = i + 1) dut.u_lanes.u_feed.u_mem.mem[i] = feed_buf[i];
-        // the books the model ends with for stocks 3, 6, 9 (last line of feed_exp_s<S>.txt)
+        // the books the model ends with for stocks 3, 6, 9 at their lane's depth 16 / 8 / 4
+        // (last line of lane_exp_<L|M|H>.txt; 16 levels per side, 0 0 past a lane's depth)
         syms[0] = 3; syms[1] = 6; syms[2] = 9;
         for (l = 0; l < 3; l = l + 1) begin
             n_chg[l] = 0; last_chg[l] = 0;
-            $sformat(fname, "%0s/book/feed_exp_s%0d.txt", vec_dir, syms[l]);
+            $sformat(fname, "%0s/book/lane_exp_%0s.txt", vec_dir, l == 0 ? "L" : l == 1 ? "M" : "H");
             efd = $fopen(fname, "r");
             if (efd == 0) begin
                 $display("FAIL cannot open %0s (run python model/gen_book_vectors.py)", fname);
