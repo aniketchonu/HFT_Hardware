@@ -15,7 +15,8 @@
 // Python models (tb/vectors/book/lane_exp_<lane>.txt, last line; lane depths 16 / 8 / 4).
 //
 // Tests:
-//   M1 reset: every register reads 0 except the class table (all 3 = ignore);
+//   M1 reset: every register reads 0 except the class table (all 3 = ignore) and
+//      lane L's IND (k = 3, Step 19);
 //      hit only for the feed, classifier and lane L / M / H addresses; other MMIO
 //      addresses (UART, counter, mailbox, 0x80, 0x400, 0xF000_1100) are not ours
 //   M2 for each lane: CFG reads back; LEVEL; SIGNAL keeps 1 / 2 and stamps that
@@ -25,7 +26,8 @@
 //      every lane's BID, ASK, DEPTH, LAST, CNT, level counts and every level equal
 //      the Python model for its stock; IGN = the other stocks' messages; each lane's
 //      book changed exactly once per message of its stock; TIN = cycle counter at
-//      its last change; stamp_in = lane L's changes
+//      its last change; stamp_in = lane L's changes; lane L's IND = the Python EMA of
+//      the whole run (k 3, lane_ema_L.txt), lanes M / H IND 0
 //   M4 STATUS bit0 of each lane: set by its book's change only, stays set until a
 //      STATUS read of that lane takes it (no rd_strobe: no clear; another lane's
 //      read: no clear); a change in the very cycle of the read wins
@@ -36,6 +38,8 @@
 //      0, writes ignored) and can once it has finished; each core's read data goes to
 //      that core only; lane i's stamps use core i's counter
 //   M8 KILL: SIGNAL writes ignored (no stamp, value kept) while it is set
+//   M9 (Step 19) lane L's IND: writing k keeps the average and the book; START and
+//      CFG empty it; only core L's lane L port sets k (lanes M / H ignore IND writes)
 // M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
@@ -139,6 +143,7 @@ module tb_market_regs;
     end
 
     reg [63:0] feed_buf [0:1023];
+    integer e_ema_v, e_ema_a;
     integer e_total, e_ours [0:2], e_bn [0:2], e_an [0:2], e_ov [0:2], e_ms [0:2], e_lt [0:2], v1, v2, line;
     reg [15:0] e_bp [0:3*DEPTH-1], e_bq [0:3*DEPTH-1], e_ap [0:3*DEPTH-1], e_aq [0:3*DEPTH-1];
     integer syms [0:2];
@@ -172,6 +177,12 @@ module tb_market_regs;
             end
             $fclose(efd);
         end
+        // lane L's EMA at the end of that run (k 3), from the Python model
+        $sformat(fname, "%0s/book/lane_ema_L.txt", vec_dir);
+        efd = $fopen(fname, "r");
+        if (efd == 0) begin $display("FAIL cannot open %0s", fname); $display("TEST FAILED"); $finish; end
+        r = $fscanf(efd, "%h %h", e_ema_v, e_ema_a);
+        $fclose(efd);
 
         // ---- M1 ----
         repeat (3) @(negedge clk);
@@ -182,7 +193,11 @@ module tb_market_regs;
         rd(CLS + 8, v); if (v !== 0) fail("M1 IGN not 0");
         rd(CLS + 12, v); if (v !== 0) fail("M1 CLS +C not 0");
         for (l = 0; l < 3; l = l + 1)
-            for (i = 0; i < 64; i = i + 4) begin rd(LANE(l) + i, v); if (v !== 0) fail("M1 lane register not 0"); end
+            for (i = 0; i < 64; i = i + 4) begin
+                rd(LANE(l) + i, v);
+                if (l == 0 && i == 16) begin if (v !== {3'b0, 4'd3, 25'b0}) fail("M1 lane L IND not k 3"); end
+                else if (v !== 0) fail("M1 lane register not 0");
+            end
         @(negedge clk); en = 1; ren = 1;
         addr = FEED + 8;          #1 if (!hit) fail("M1 feed address not ours");
         addr = CLS + 8;           #1 if (!hit) fail("M1 classifier address not ours");
@@ -255,7 +270,9 @@ module tb_market_regs;
             rd(LANE(l) + 32'h0C, v); if (v !== {e_aq[l*DEPTH], e_bq[l*DEPTH]}) fail("M3 DEPTH");
             rd(LANE(l) + 32'h14, v); if (v !== e_lt[l]) fail("M3 LAST");
             rd(LANE(l) + 32'h1C, v); if (v !== {e_ms[l][15:0], e_ov[l][15:0]}) fail("M3 CNT");
-            rd(LANE(l) + 32'h10, v); if (v !== 0) fail("M3 IND not 0");
+            rd(LANE(l) + 32'h10, v);
+            if (l == 0) begin if (v !== {e_ema_v[0], 2'b0, 4'd3, e_ema_a[24:0]}) begin $display("  IND %h, want valid %0d avg %h", v, e_ema_v, e_ema_a); fail("M3 lane L IND not the Python EMA"); end end
+            else if (v !== 0) fail("M3 lane M / H IND not 0");
             rd(LANE(l) + 32'h24, v); if (v !== last_chg[l]) fail("M3 TIN not the cycle of the last change");
             for (i = 0; i < DEPTH; i = i + 1) begin
                 wr(LANE(l) + 32'h18, i);         rd(LANE(l) + 32'h18, v);
@@ -373,8 +390,39 @@ module tb_market_regs;
         @(negedge clk); en12 = 0; ren12 = 0;
         kill = 0;
 
+        // ---- M9: lane L's EMA through IND (Step 19) ----
+        owner_done = 3'b110;
+        lo = 32'hFFFF_FFFF;
+        lo[7:6] = 2'd0; lo[13:12] = 2'd1; lo[19:18] = 2'd2;
+        wr(CLS + 0, lo); wr(CLS + 4, 32'hFFFF_FFFF);
+        wr(LANE(0) + 32'h20, 3);
+        rd(LANE(0) + 32'h10, v); if (v[31] !== 1'b0) fail("M9 CFG did not empty the EMA");
+        if (v[28:25] !== 4'd3) fail("M9 k changed by CFG");
+        wr(FEED + 4, 1024); wr(FEED + 0, 1);
+        v = 0;
+        while (!v[1]) rd(FEED + 8, v);
+        rd(LANE(0) + 32'h10, v);
+        if (v !== {e_ema_v[0], 2'b0, 4'd3, e_ema_a[24:0]}) fail("M9 a second run gives a different EMA");
+        w = v;
+        wr(LANE(0) + 32'h10, 32'hFFFF_FFF5);                 // k = 5 (only [3:0] counts)
+        rd(LANE(0) + 32'h10, v);
+        if (v[28:25] !== 4'd5) fail("M9 IND write did not set k");
+        if (v[31] !== 1'b1 || v[24:0] !== w[24:0]) fail("M9 setting k changed the average");
+        rd(LANE(0) + 32'h00, v); if (v[15:8] == 0) fail("M9 setting k emptied the book");
+        // core M writing its own lane's IND (core M running): no k there, lane L untouched
+        owner_done = 3'b000;
+        @(negedge clk); en12[1] = 1; wen12[1] = 1; addr1 = LANE(1) + 32'h10; wdata1 = 9;
+        @(negedge clk); en12 = 0; wen12 = 0;
+        rd(LANE(0) + 32'h10, v); if (v[28:25] !== 4'd5) fail("M9 lane M's IND write changed lane L's k");
+        owner_done = 3'b110;
+        rd(LANE(1) + 32'h10, v); if (v !== 0) fail("M9 lane M's IND not 0");
+        wr(FEED + 4, 0); wr(FEED + 0, 1);                    // START empties it, k stays
+        rd(LANE(0) + 32'h10, v);
+        if (v[31] !== 1'b0 || v[24:0] !== 0) fail("M9 START did not empty the EMA");
+        if (v[28:25] !== 4'd5) fail("M9 START changed k");
+
         $display("%0d errors", errors);
-        if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table");
+        if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table, ownership, KILL, EMA");
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;
