@@ -72,6 +72,14 @@
 // system
 `define SYS_EXIT_OFF       8'h00   // W: simulation ends, value = exit code
 `define SYS_ID_OFF         8'h04   // R: 0x48465433 ("HFT3")
+`define SYS_CORE_ID_OFF    8'h08   // R: which core reads it: 0 L, 1 M, 2 H (Step 15)
+// mailbox (Step 15): one 32-bit slot per (sender, receiver) pair, so two cores never collide
+`define MB_L_OFF           8'h00   // W: send to core L.  R: the last message core L sent to me
+`define MB_M_OFF           8'h04   // W: send to core M.  R: ... from core M
+`define MB_H_OFF           8'h08   // W: send to core H.  R: ... from core H
+`define MB_STATUS_OFF      8'h0C   // R: bit k = a new message from core k waits (reading it clears the bit),
+                                   //    bit3 = KILL.  W: bit0 = 1 sets KILL (until reset): every lane
+                                   //    ignores SIGNAL writes from then on
 // lane (same layout for L, M, H; all three exist since Step 13)
 `define LANE_STATUS_OFF    8'h00   // R: bit0 book changed since the last STATUS read (reading clears it),
                                    //    [15:8] bid levels in use, [23:16] ask levels in use
