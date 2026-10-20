@@ -168,6 +168,35 @@ HAL_INLINE void     jump_set(uint32_t t, uint32_t n) {
     mmio_write(ADDR_LANE_H + LANE_IND_OFF, ((n & 15u) << 16) | (t & 0xFFFFu));
 }
 
+/* ---- orders and risk checks (Step 22) ----
+ * A decision can carry a quantity and a price: lane_order(lane, LANE_SIGNAL_BUY, 10, 0)
+ * buys 10 at the best ask (price 0 = the best price). lane_signal(lane, 1 / 2) is still
+ * one share at the best price. Every decision goes through the lane's risk checks;
+ * a rejected one isn't stored and doesn't stamp TOUT. All limits are 0 = off. */
+#define REJ_POS   1u
+#define REJ_SIZE  2u
+#define REJ_BAND  4u
+#define REJ_RATE  8u
+#define REJ_KILL  16u
+#define REJ_COOL  32u
+HAL_INLINE void lane_order(uint32_t lane, uint32_t side, uint32_t qty, uint32_t price) {
+    mmio_write(LANE_ADDR(lane, LANE_SIGNAL_OFF), ((price & 0xFFFFu) << 16) | ((qty & 0xFFu) << 8) | (side & 3u));
+}
+/* position limit (every lane); max quantity and price band (lane H only; 0 = off) */
+HAL_INLINE void lane_risk_set(uint32_t lane, uint32_t pos_limit, uint32_t max_qty, uint32_t band) {
+    mmio_write(LANE_ADDR(lane, LANE_RISK_OFF), ((band & 0xFFFFu) << 16) | ((max_qty & 0xFFu) << 8) | (pos_limit & 0xFFu));
+}
+/* lane H's rate limit: `tokens` decisions at once, one more every `period` cycles (0 = off) */
+HAL_INLINE void lane_rate_set(uint32_t tokens, uint32_t period) {
+    mmio_write(LANE_ADDR(LANE_H, LANE_RATE_OFF), ((period & 0xFFFFu) << 16) | (tokens & 0xFFu));
+}
+HAL_INLINE int32_t  lane_pos(uint32_t lane) {                 /* the position, sign-extended */
+    uint32_t v = mmio_read(LANE_ADDR(lane, LANE_POS_OFF)) & 0xFFFFu;
+    return (v & 0x8000u) ? (int32_t)(v | 0xFFFF0000u) : (int32_t)v;
+}
+HAL_INLINE uint32_t lane_rejects(uint32_t lane) { return mmio_read(LANE_ADDR(lane, LANE_POS_OFF)) >> 16; }
+HAL_INLINE uint32_t lane_rej_why(uint32_t lane) { return mmio_read(LANE_ADDR(lane, LANE_REJ_OFF)); }
+
 /* ---- lane L under its Phase 0 names (Steps 9/10) ---- */
 HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
 HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
