@@ -30,8 +30,14 @@ system nothing holds a lane, so the queues never fill and this is exact:
     stop (bit0 = 0) on edge W: messages handed to the dispatcher up to edge W - 1
       still reach their books (on edges up to W); the one handed over on edge W is lost
     SIGNAL 1/2 written on edge W: that lane's TOUT = counter value just before edge W
+      (ignored while KILL is set, i.e. KILL written on an edge before W)
     CFG of a lane written on edge W: that lane's book emptied (a message applied on W is lost)
-Lane L's TIN / TOUT are also the cycle counter's TIN / TOUT (0xF000_0048 / 4C).
+Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
+counter TIN / TOUT registers (0xF000_0048 / 4C).
+Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
+while that lane's core has finished (owner_done(lane, edge)); core M / H only their
+own lane and the feed STATUS register. Anything else: reads 0, writes ignored.
+Calls must come in edge order (model/multi_iss.py takes care of that).
 Not modelled (programs don't do it): changing COUNT while the feed runs.
 """
 import sys
@@ -64,6 +70,10 @@ def lane_of(addr):
 
 class Market:
     def __init__(self, feed_words=(), depth=8):
+        zero = (lambda e: 0)
+        self.bases = [zero, zero, zero]        # counter_base(edge) of core L / M / H (their restarts)
+        self.owner_done = (lambda lane, e: False)   # has lane's core finished, as seen on edge e
+        self.kill_at = None                    # edge KILL was set on (mailbox)
         w = list(feed_words)[:FEED_DEPTH]
         self.words = w + [0] * (FEED_DEPTH - len(w))
         self.msgs = [parse(x) for x in self.words]
@@ -107,7 +117,7 @@ class Market:
             end = min(end, self.stop_edge - 1)
         return end
 
-    def _advance(self, upto, counter_base):
+    def _advance(self, upto):
         """apply every book update on an edge <= upto"""
         if self.started is None:
             return
@@ -124,7 +134,7 @@ class Market:
                 continue
             if self.books[lane].apply(m.mtype, m.side, m.symbol, m.price, m.qty):
                 self.changed_set[lane].append(e + 1)
-                self.tin_events[lane].append((e + 1, e - counter_base(e)))   # counter just before edge e + 1
+                self.tin_events[lane].append((e + 1, e - self.bases[lane](e)))   # counter just before edge e + 1
         if self.applied_to is None or upto > self.applied_to:
             self.applied_to = upto
 
@@ -154,10 +164,22 @@ class Market:
         return min(n, 0xFFFF)
 
     # ---- bus ----
-    def write(self, addr, value, t, counter_base):
-        """store of value to addr on edge t. counter_base(e) = counter base in force at edge e.
-        Returns "stamp_out" when lane L's decision is written (the ISS sets the counter's TOUT)."""
-        self._advance(t - 1, counter_base)
+    def allowed(self, addr, e, core, store):
+        """may this core use this address on edge e (Step 15 rules)"""
+        if (addr & ~0xF) == FEED:
+            return core == 0 or (not store and (addr & 0xF) == H.FEED_STATUS_OFF)
+        if (addr & ~0xF) == CLS:
+            return core == 0
+        lane = lane_of(addr)
+        if core == lane:
+            return True
+        return core == 0 and self.owner_done(lane, e)
+
+    def write(self, addr, value, t, core=0):
+        """store of value to addr on edge t by core (0 L, 1 M, 2 H)"""
+        if not self.allowed(addr, t, core, True):
+            return
+        self._advance(t - 1)
         if (addr & ~0xF) == FEED:
             off = addr & 0xF
             if off == H.FEED_COUNT_OFF:
@@ -185,17 +207,14 @@ class Market:
         off = addr & 0xFF
         if off == H.LANE_CFG_OFF:
             self.lost_at[lane] = t
-            self._advance(t, counter_base)                        # other lanes' updates on t happen
+            self._advance(t)                                      # other lanes' updates on t happen
             self.syms[lane] = value & 0x1F
             self._clear_book(lane, t)
         elif off == H.LANE_LEVEL_OFF:
             self.level_sel[lane] = ((value >> 8) & 1, value & 0x1F)
-        elif off == H.LANE_SIGNAL_OFF and value in (1, 2):
+        elif off == H.LANE_SIGNAL_OFF and value in (1, 2) and not (self.kill_at is not None and self.kill_at <= t - 1):
             self.signal[lane] = value
-            self.tout[lane] = ((t - 1) - counter_base(t - 1)) & 0xFFFFFFFF
-            if lane == 0:
-                return "stamp_out"                                # the ISS sets the counter's TOUT
-        return None
+            self.tout[lane] = ((t - 1) - self.bases[lane](t - 1)) & 0xFFFFFFFF
 
     def _restart_books(self, t):
         for lane in range(3):
@@ -211,9 +230,11 @@ class Market:
             return self.started <= s_minus_1
         return self.started + self.run_count + 3 <= s_minus_1
 
-    def read(self, addr, s, counter_base, strobe=True):
-        """load from addr sampling at edge s; returns the 32-bit value"""
-        self._advance(s - 1, counter_base)
+    def read(self, addr, s, core=0, strobe=True):
+        """load from addr by core, sampling at edge s; returns the 32-bit value"""
+        if not self.allowed(addr, s, core, False):
+            return 0
+        self._advance(s - 1)
         if (addr & ~0xF) == FEED:
             off = addr & 0xF
             if off == H.FEED_COUNT_OFF:
@@ -259,21 +280,19 @@ class Market:
         if off == H.LANE_CFG_OFF:
             return self.syms[lane]
         if off == H.LANE_TIN_OFF:
-            return self._t_in(lane, s, counter_base)
+            return self.t_in(lane, s)
         if off == H.LANE_TOUT_OFF:
             return self.tout[lane]
         if off == H.LANE_SIGNAL_OFF:
             return self.signal[lane]
         return 0
 
-    def _t_in(self, lane, s, counter_base):
-        self._advance(s - 1, counter_base)
+    def t_in(self, lane, s):
+        """lane's TIN (= its core's counter TIN) as a load sampling at edge s sees it"""
+        self._advance(s - 1)
         vals = [v for e, v in self.tin_events[lane] if e <= s - 1]
         return (vals[-1] if vals else 0) & 0xFFFFFFFF
 
-    def t_in(self, s, counter_base):
-        """the cycle counter's TIN (= lane L's) as a load sampling at edge s sees it"""
-        return self._t_in(0, s, counter_base)
 
     def _feed_status(self, s):
         if self.started is None:
