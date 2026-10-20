@@ -17,13 +17,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lanes_model import H, L, M, make_table, run          # noqa: E402
+import hw_defs                                             # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FEED = ROOT / "tb/vectors/feed/feed.hex"
 OUT = ROOT / "sw/programs/lane_demo/lane_exp.h"
 SYMS = (3, 6, 9)        # lane L, M, H
 COUNT = 1024
-DEPTH = 8
+DEPTH = hw_defs.BOOK_MAX_DEPTH   # levels checked per side: 16 (the deepest lane; past a lane's own
+                                 # depth, 16 / 8 / 4 since Step 18, a level reads 0)
 
 
 def lanes():
