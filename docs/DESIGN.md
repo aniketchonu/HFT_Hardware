@@ -127,6 +127,12 @@ updates a running average of bid + ask in one clock cycle (`avg += (x - avg) >> 
 8 fraction bits), and core L just reads it from the lane's IND register. The core no
 longer spends cycles on the average; it only compares.
 
+Since Step 20 lane M keeps the last 16 values of bid + ask in hardware and, after
+each new one, works out their slope with one multiplier used 16 times (17 clock
+cycles): sum of (2i - 15) x price[i], oldest first. Positive means rising. A new
+price in the middle starts it again, so the slope always belongs to one window.
+Core M reads it from the lane's IND register.
+
 In Phase 1 (Step 16) the three cores are still the same and the strategies are plain
 C (`sw/programs/lane_demo`): lane L keeps a running average with shifts, lane M works
 out the slope of its last 8 prices with multiplies, lane H looks at the spread and sits
