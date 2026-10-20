@@ -441,7 +441,8 @@ def market_probe():
     of a run; since Step 20 lane M's history + slope (IND) the same way, also while
     slopes are being worked out and restarted, and after lane M's stock changes; since
     Step 21 lane H's jump detector (IND), and decisions written to lane H during and
-    outside its cool-downs. Exit code = polls until the first run was done."""
+    outside its cool-downs; since Step 22 orders that break each risk rule and hit an
+    emptying and refilling token bucket, with POS and REJ read after them. Exit code = polls until the first run was done."""
     p = prologue()
     k = [0]
 
@@ -583,6 +584,30 @@ def market_probe():
         rd(HLANE + H.LANE_TOUT_OFF)
         rd(HLANE + H.LANE_IND_OFF)
     wr(HLANE + H.LANE_IND_OFF, (0 << 16) | 40)       # back to T 40, N 0
+    # risk checks (Step 22): lane L's position limit 3; lane H's size 2, band 300, 2 tokens
+    # back one every 9 cycles; orders written a few cycles apart, so the bucket empties
+    # and refills, plus orders that break each rule; every POS / REJ / SIGNAL / TOUT read
+    wr(LANE_OFF + H.LANE_RISK_OFF, 3)
+    for w in (0x0201, 0x0201, 0x0102, 0x0502, 0x0202, 0x0302, 0x0001, 0x0101):
+        wr(LANE_OFF + H.LANE_SIGNAL_OFF, w)
+        rd(LANE_OFF + H.LANE_POS_OFF)
+        rd(LANE_OFF + H.LANE_REJ_OFF)
+    wr(HLANE + H.LANE_RISK_OFF, (300 << 16) | (2 << 8))
+    wr(HLANE + H.LANE_RATE_OFF, (9 << 16) | 2)
+    for j in range(24):
+        side = 1 + (j % 2)
+        qty = 3 if j % 7 == 3 else 1
+        price = 0 if j % 5 else 1                     # price 1: far outside the band
+        wr(HLANE + H.LANE_SIGNAL_OFF, (price << 16) | (qty << 8) | side)
+        if j % 3 == 0:
+            rd(HLANE + H.LANE_POS_OFF)
+            rd(HLANE + H.LANE_REJ_OFF)
+    for off in (H.LANE_POS_OFF, H.LANE_REJ_OFF, H.LANE_SIGNAL_OFF, H.LANE_TOUT_OFF, H.LANE_RISK_OFF, H.LANE_RATE_OFF):
+        rd(HLANE + off)
+    rd(MLANE + H.LANE_RATE_OFF)
+    wr(HLANE + H.LANE_RISK_OFF, 0)
+    wr(HLANE + H.LANE_RATE_OFF, 0)
+    wr(LANE_OFF + H.LANE_RISK_OFF, 0)
     wr(MLANE + H.LANE_CFG_OFF, 4)                     # lane M switches stock in the middle (only M is emptied)
     for _ in range(10):                               # lane M emptied by its CFG (Step 20)
         rd(MLANE + H.LANE_IND_OFF)
