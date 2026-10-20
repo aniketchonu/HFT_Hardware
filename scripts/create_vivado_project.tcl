@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/mailbox3.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_merger.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -51,6 +51,24 @@ set_property top_lib xil_defaultlib [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_dmem_bram]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_dmem_bram]
 
+# uart_merger: three cores' text on one UART: tagged pieces, long lines split with '+', partial lines flushed, cores take turns, text back exactly
+create_fileset -simset sim_uart_merger
+add_files -fileset sim_uart_merger [file join $root tb/periph/tb_uart_merger.v]
+set_property include_dirs $inc [get_filesets sim_uart_merger]
+set_property top tb_uart_merger [get_filesets sim_uart_merger]
+set_property top_lib xil_defaultlib [get_filesets sim_uart_merger]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_uart_merger]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_uart_merger]
+
+# mailbox3: mailbox vs a model: right slot, news bits, read clears (strobe only), send on the read's edge wins, 20000 random cycles, KILL
+create_fileset -simset sim_mailbox3
+add_files -fileset sim_mailbox3 [file join $root tb/mmio/tb_mailbox3.v]
+set_property include_dirs $inc [get_filesets sim_mailbox3]
+set_property top tb_mailbox3 [get_filesets sim_mailbox3]
+set_property top_lib xil_defaultlib [get_filesets sim_mailbox3]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_mailbox3]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_mailbox3]
+
 # sync_fifo: FIFO vs a model every cycle: full/empty edges, same-edge read+write, reset, 30000 random cycles
 create_fileset -simset sim_sync_fifo
 add_files -fileset sim_sync_fifo [file join $root tb/periph/tb_sync_fifo.v]
@@ -60,7 +78,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_sync_fifo]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_sync_fifo]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_sync_fifo]
 
-# mmio_devices: UART queue/RX/status bits, exact cycle counter + HI latch + clear, time stamps, SYS_EXIT, unmapped addresses
+# mmio_devices: one core's devices: TX to the merger (dropped while full), RX/status bits, exact counter + HI latch + clear, stamps, SYS, CORE_ID
 create_fileset -simset sim_mmio_devices
 add_files -fileset sim_mmio_devices [file join $root tb/mmio/tb_mmio_devices.v]
 set_property include_dirs $inc [get_filesets sim_mmio_devices]
