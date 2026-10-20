@@ -69,7 +69,7 @@ def lane_of(addr):
 
 
 class Market:
-    def __init__(self, feed_words=(), depth=8):
+    def __init__(self, feed_words=(), depths=(H.LANE_L_DEPTH, H.LANE_M_DEPTH, H.LANE_H_DEPTH)):
         zero = (lambda e: 0)
         self.bases = [zero, zero, zero]        # counter_base(edge) of core L / M / H (their restarts)
         self.owner_done = (lambda lane, e: False)   # has lane's core finished, as seen on edge e
@@ -83,7 +83,7 @@ class Market:
         self.level_sel = [(0, 0)] * 3
         self.signal = [0, 0, 0]
         self.tout = [0, 0, 0]
-        self.books = [Book(depth=depth, sym=0) for _ in range(3)]
+        self.books = [Book(depth=d, sym=0) for d in depths]   # 16 / 8 / 4 since Step 18
         self.applied_to = None      # last edge whose book updates have been applied
         self.started = None         # START edge W of the current run (None: never started)
         self.run_count = 0          # COUNT at that START
