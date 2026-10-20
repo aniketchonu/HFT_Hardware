@@ -31,7 +31,8 @@ Suites:
               board_check (the program for the board, sw/programs/board_check),
               benchmarks, market_probe and book_demo (feed unit + order book, Step 10),
               lanes_check (one core watching the three lanes, Step 13), tri_hello
-              (all three cores, Step 15), lane_demo (each core trades its own lane,
+              (all three cores, Step 15), lane_demo2 (the lanes in software and on
+              the lane hardware, Step 23), lane_demo (each core trades its own lane,
               Step 16); the last five get the demo feed
               tb/vectors/feed/feed.hex. The list's third column says which cores
               run (1 = core L alone, 7 = all three)
@@ -893,7 +894,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -923,6 +924,7 @@ def main():
     lanes = compiled("lanes_check", a.rebuild_c, feed=demo_feed())
     tri = compiled_tri("tri_hello", a.rebuild_c, feed=demo_feed())
     ldemo = compiled_tri("lane_demo", a.rebuild_c, feed=demo_feed())
+    ldemo2 = compiled_tri("lane_demo2", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -945,6 +947,8 @@ def main():
         soc.append(("tri_hello", tri, 7))
     if ldemo:
         soc.append(("lane_demo", ldemo, 7))
+    if ldemo2:
+        soc.append(("lane_demo2", ldemo2, 7))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 
