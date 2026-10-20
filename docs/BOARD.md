@@ -210,6 +210,21 @@ side of the diff.
 (These are the numbers since Step 13, where every message spends one cycle in its lane's
 queue. The Step 11 board run, before that, printed 34 changes and 13 decisions, 16 to 33 cycles.)
 
+## Phase 1 on the board (Step 17)
+
+The end-of-phase run: three programs, each built, loaded and checked twice.
+
+| Program | Cores | What it shows |
+|---|---|---|
+| `tri_hello` | L, M, H | mailbox, shared RAM, a lane each, KILL |
+| `lane_demo` | L, M, H | each core trading its own lane at the same time |
+| `book_demo` | L only | the Phase 0 demo still right on the three-core chip |
+
+For each one: `build_board.tcl`, `program_board.tcl`, then `board_check.py --runs 2` (see
+"Running from Ubuntu" above). If a build's summary says `timing FAIL`, build it again with
+`explore` after the program name (`-tclargs lane_demo explore`): Vivado then tries harder
+to place and route the same design (same chip, same cycle counts; it takes longer).
+
 ## All three cores (Step 15)
 
 `sw/programs/tri_hello` runs on all three cores (the same program; each core reads its
