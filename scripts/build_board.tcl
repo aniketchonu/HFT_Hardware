@@ -6,6 +6,9 @@
 #
 # The program is a folder in tb/vectors/core/ (imem.hex + dmem.hex), the same
 # images the simulations run. They are baked into the block RAMs of the bitstream.
+# That is core L's program; a program for three cores (Step 15) also has m/ and h/
+# subfolders with core M's and core H's images. Cores without a program don't run
+# (Vivado leaves them out of the chip).
 #
 # Steps: synthesis -> place -> route -> reports -> bitstream. No Vivado project,
 # everything goes to build/board/<program>/:
@@ -17,8 +20,8 @@
 #
 # Checks in the summary:
 #   timing     WNS (worst setup slack) must be >= 0 at 50 MHz, and WHS >= 0
-#   memories   10 x RAMB36 expected (I-BRAM 4 + D-BRAM 4 + feed memory 2; the feed
-#              may also come out as 4 x RAMB18); if they came out as
+#   memories   8 x RAMB36 per core (I-BRAM 4 + D-BRAM 4) + the feed memory (2 x RAMB36,
+#              or fewer RAMB18); if they came out as
 #              LUTs, the memory code doesn't match Vivado's BRAM templates
 #   DSPs       the 32 x 32 multiplier
 #   latches    must be 0
@@ -45,6 +48,17 @@ set fh [open [file join $out board_paths.vh] w]
 puts $fh "// written by scripts/build_board.tcl for program $prog"
 puts $fh "`define BOARD_IMEM_INIT \"[file join $vec imem.hex]\""
 puts $fh "`define BOARD_DMEM_INIT \"[file join $vec dmem.hex]\""
+# cores M and H (Step 15): their own images, if the program has them
+set cores 1
+foreach {sub bit name} {m 2 M h 4 H} {
+    if {[file exists [file join $vec $sub imem.hex]]} {
+        puts $fh "`define BOARD_IMEM_INIT_$name \"[file join $vec $sub imem.hex]\""
+        puts $fh "`define BOARD_DMEM_INIT_$name \"[file join $vec $sub dmem.hex]\""
+        set cores [expr {$cores | $bit}]
+    }
+}
+puts $fh "`define BOARD_CORES 3'd$cores"
+set n_cores [expr {($cores & 1) + (($cores >> 1) & 1) + (($cores >> 2) & 1)}]
 # the market feed (Step 10): the program's own feed.hex, else the demo feed
 set feed [file join $vec feed.hex]
 if {![file exists $feed]} { set feed [file join $root tb vectors feed feed.hex] }
@@ -54,7 +68,8 @@ close $fh
 # ---------------- sources ----------------
 set src [glob [file join $root rtl core *.v]]
 foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
-           rtl/periph/sync_fifo.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
+           rtl/periph/sync_fifo.v rtl/periph/uart_merger.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
+           rtl/mmio/mailbox3.v rtl/mem/shared_ram.v rtl/mem/arbiter3.v
            rtl/feed/feed_bram.v rtl/feed/msg_parser.v rtl/feed/feed_unit.v
            rtl/feed/classifier.v rtl/feed/dispatcher.v rtl/feed/market_lanes.v
            rtl/orderbook/book_side.v rtl/orderbook/order_book.v rtl/top/hft_soc.v rtl/top/top_board.v} {
@@ -91,25 +106,26 @@ set n_latch  [llength [get_cells -hier -quiet -filter {REF_NAME =~ LD*}]]
 
 set ok 1
 set lines {}
-lappend lines "program        $prog"
+lappend lines "program        $prog ($n_cores core(s))"
 lappend lines "clock          50 MHz (20 ns)"
 if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must be >= 0)" } else {
     lappend lines "timing  FAIL   WNS = $wns ns: the design is too slow for 50 MHz"; set ok 0 }
 if {$whs >= 0} { lappend lines "hold    OK     WHS = $whs ns" } else {
     lappend lines "hold    FAIL   WHS = $whs ns"; set ok 0 }
 lappend lines "worst path     $from -> $to"
-# I-BRAM 4 + D-BRAM 4 x RAMB36, and the feed memory in block RAM too: up to 2 x RAMB36
-# or 4 x RAMB18 (fewer if bits that are 0 in every message of the feed get trimmed)
+# per core I-BRAM 4 + D-BRAM 4 x RAMB36, and the feed memory in block RAM too: up to
+# 2 x RAMB36 or 4 x RAMB18 (fewer if bits that are 0 in every message get trimmed)
 set bram_kbit [expr {36 * $n_ramb36 + 18 * $n_ramb18}]
-if {$n_ramb36 >= 8 && $bram_kbit > 8 * 36 && $bram_kbit <= 10 * 36} {
-    lappend lines "BRAM    OK     $n_ramb36 x RAMB36 + $n_ramb18 x RAMB18 (I-BRAM, D-BRAM, feed memory)" } else {
-    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected 10 x RAMB36: I-BRAM 4, D-BRAM 4, feed 2)" }
+set want [expr {8 * $n_cores}]
+if {$n_ramb36 >= $want && $bram_kbit > $want * 36 && $bram_kbit <= ($want + 2) * 36} {
+    lappend lines "BRAM    OK     $n_ramb36 x RAMB36 + $n_ramb18 x RAMB18 (I-BRAM + D-BRAM for $n_cores core(s), feed memory)" } else {
+    lappend lines "BRAM    CHECK  $n_ramb36 x RAMB36, $n_ramb18 x RAMB18 (expected [expr {$want + 2}] x RAMB36: 8 per core, feed 2)" }
 if {$n_latch == 0} { lappend lines "latches OK     0" } else {
     lappend lines "latches FAIL   $n_latch latch cells (see utilization.rpt)"; set ok 0 }
 lappend lines "DSP48          $n_dsp"
 lappend lines "LUTs           $n_lut   (cells; utilization.rpt has the exact count of 63,400)"
 lappend lines "flip-flops     $n_ff"
-lappend lines "LUT-RAM cells  $n_lutram   (small memories built from LUTs: UART queue, maybe the register file)"
+lappend lines "LUT-RAM cells  $n_lutram   (small memories built from LUTs: UART buffers, lane queues, shared RAM, register files)"
 
 # ---------------- bitstream ----------------
 write_bitstream -force [file join $out top_board.bit]
