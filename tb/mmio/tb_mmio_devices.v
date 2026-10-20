@@ -1,5 +1,6 @@
 // ============================================================================
-// tb_mmio_devices.v - tests rtl/mmio/mmio_devices.v (UART, cycle counter, SYS)
+// tb_mmio_devices.v - tests rtl/mmio/mmio_devices.v (one core's UART register,
+//                     cycle counter, SYS; one per core since Step 15)
 //
 // WHY: everything the software sees of the outside world goes through these
 // registers: printed results, the cycle counts we'll put in the report, the exit
@@ -7,23 +8,25 @@
 // or a wrong latency number much later.
 //
 // The testbench acts like the core on the bus (same timing: a store is one cycle
-// of wen; a load holds ren and gives one rd_strobe cycle, where the data is taken).
-// A separate uart_rx listens to the TX pin; a task drives serial bytes into RX.
-// UART speed is 8 clocks per bit to keep the test short (the real design uses 434).
+// of wen; a load holds ren and gives one rd_strobe cycle, where the data is taken),
+// and like the output merger on the other side (tx_full, tx_idle, rx_got / rx_data;
+// the merger itself: tb/periph/tb_uart_merger.v). The device is core H's (CORE_ID 2).
 //
 // Tests:
-//   T1 reset state: STATUS = TX idle only, ID = 0x48465433, unmapped addresses read 0
-//   T2 TX without waiting: the first 17 bytes (1 sending + 16 queued) go out in order,
-//      the rest are dropped; "queue full" is set exactly when it should be
-//   T3 TX the way software does it (wait while full): 100 bytes, none lost, in order;
-//      "TX idle" comes back at the end
+//   T1 reset state: STATUS = TX idle only, ID = 0x48465433, CORE_ID = 2, unmapped
+//      addresses read 0
+//   T2 TX: each write to TX hands its byte to the merger (tx_valid, one cycle);
+//      while tx_full a write is dropped; STATUS bit0 = tx_full, bit2 = tx_idle
+//   T3 TX the way software does it (wait while full) with tx_full going on and off:
+//      100 bytes, none lost, in order
 //   T4 RX: a received byte sets bit1; reading RX returns it and clears bit1; holding
 //      ren without rd_strobe (a frozen core) does NOT clear it; two bytes without a
 //      read set the overrun bit and keep the newer byte
 //   T5 cycle counter: two reads N cycles apart differ by exactly N; HI is latched by
 //      the LO read; writing LO restarts from 0 (exact value checked)
 //   T6 time stamps: TIN/TOUT hold the counter value of the stamp_in/stamp_out cycle
-//   T7 SYS_EXIT: exit_valid pulses once, exit_code holds the value, EXIT reads it back
+//   T7 SYS_EXIT: exit_valid pulses once, exit_code holds the value, EXIT reads it back,
+//      exited stays set
 //   T8 writes to read-only and unmapped addresses change nothing
 //
 // Run:  python scripts/run_tests.py mmio
@@ -38,7 +41,7 @@ module tb_mmio_devices;
                       A_RX = `ADDR_UART + `UART_RX_OFF, A_LO = `ADDR_CYCLE + `CYCLE_LO_OFF,
                       A_HI = `ADDR_CYCLE + `CYCLE_HI_OFF, A_TIN = `ADDR_CYCLE + `CYCLE_TIN_OFF,
                       A_TOUT = `ADDR_CYCLE + `CYCLE_TOUT_OFF, A_EXIT = `ADDR_SYS + `SYS_EXIT_OFF,
-                      A_ID = `ADDR_SYS + `SYS_ID_OFF;
+                      A_ID = `ADDR_SYS + `SYS_ID_OFF, A_CID = `ADDR_SYS + `SYS_CORE_ID_OFF;
 
     reg clk = 0, rst = 1;
     always #(T/2) clk = ~clk;
@@ -47,22 +50,35 @@ module tb_mmio_devices;
     reg  [31:0] addr = 0, wdata = 0;
     wire [31:0] rdata, exit_code;
     wire [63:0] cycle_count;
-    wire        txd, exit_valid;
-    reg         rxd = 1;
+    wire        exit_valid, exited, tx_valid;
+    wire [7:0]  tx_byte;
+    reg         tx_full = 0, tx_idle = 1, rx_got = 0;
+    reg  [7:0]  rx_data = 0;
 
-    mmio_devices #(.CLKS_PER_BIT(CPB)) dut (
+    mmio_devices #(.CORE_ID(2'd2)) dut (
         .clk(clk), .rst(rst), .en(en), .wen(wen), .ren(ren), .rd_strobe(rd_strobe),
-        .addr(addr), .wdata(wdata), .rdata(rdata), .uart_txd(txd), .uart_rxd(rxd),
+        .addr(addr), .wdata(wdata), .rdata(rdata),
+        .tx_valid(tx_valid), .tx_byte(tx_byte), .tx_full(tx_full), .tx_idle(tx_idle),
+        .rx_got(rx_got), .rx_data(rx_data),
         .stamp_in(stamp_in), .stamp_out(stamp_out),
-        .exit_valid(exit_valid), .exit_code(exit_code), .cycle_count(cycle_count));
+        .exit_valid(exit_valid), .exit_code(exit_code), .exited(exited), .cycle_count(cycle_count));
 
-    // listener on the TX pin
-    wire [7:0] heard;
-    wire       heard_got;
-    uart_rx #(.CLKS_PER_BIT(CPB)) listen (.clk(clk), .rst(rst), .rx(txd), .data(heard), .got(heard_got));
+    // what the merger gets
     reg [7:0] log [0:255];
-    integer   n_heard = 0;
-    always @(posedge clk) if (heard_got) begin log[n_heard] = heard; n_heard = n_heard + 1; end
+    integer   n_heard = 0, tx_while_full = 0;
+    always @(posedge clk) if (tx_valid) begin
+        if (tx_full) tx_while_full = tx_while_full + 1;
+        log[n_heard] = tx_byte; n_heard = n_heard + 1;
+    end
+    // T3: the merger's buffer fills up after some of our bytes (only our own write can
+    // fill it) and empties again a few cycles later
+    reg  wobble = 0, last_tx = 0;
+    integer wb = 0;
+    always @(negedge clk) if (wobble) begin
+        if (tx_full) begin wb = wb + 1; if (wb % 5 == 0) tx_full = 0; end
+        else if (last_tx && n_heard % 3 == 0) tx_full = 1;
+    end
+    always @(posedge clk) last_tx = tx_valid;
 
     integer exits = 0;
     always @(posedge clk) if (exit_valid) exits = exits + 1;
@@ -92,12 +108,10 @@ module tb_mmio_devices;
         end
     endtask
 
-    task send_rx(input [7:0] b);                // 8N1 into the RX pin
-        integer j;
+    task send_rx(input [7:0] b);                // a byte from the receiver: one cycle of rx_got
         begin
-            rxd = 0; repeat (CPB) @(negedge clk);
-            for (j = 0; j < 8; j = j + 1) begin rxd = b[j]; repeat (CPB) @(negedge clk); end
-            rxd = 1; repeat (CPB) @(negedge clk);
+            @(negedge clk); rx_got = 1; rx_data = b;
+            @(negedge clk); rx_got = 0;
         end
     endtask
 
@@ -116,43 +130,44 @@ module tb_mmio_devices;
         // ---------- T1 ----------
         bus_read(A_ST, v);  if (v !== 32'h4) fail("T1 STATUS after reset is not just TX idle");
         bus_read(A_ID, v);  if (v !== 32'h48465433) fail("T1 ID");
+        bus_read(A_CID, v); if (v !== 32'd2) fail("T1 CORE_ID");
+        if (exited !== 1'b0) fail("T1 exited after reset");
         bus_read(32'hF000_0050, v); if (v !== 0) fail("T1 mailbox (unmapped) not 0");
         bus_read(32'hF000_0104, v); if (v !== 0) fail("T1 lane (unmapped) not 0");
         bus_read(32'hF000_0F00, v); if (v !== 0) fail("T1 perf (unmapped) not 0");
         $display("T1 reset state checked");
 
-        // ---------- T2 TX without waiting ----------
+        // ---------- T2 TX: bytes to the merger, dropped while full ----------
         n_heard = 0;
-        for (i = 0; i < 20; i = i + 1) begin
-            bus_write(A_TX, 8'h30 + i);
-            if (i == 16) begin bus_read(A_ST, v); if (!v[0]) fail("T2 queue full not set after 17 bytes"); end
-        end
-        wait (dut.txq_empty && !dut.tx_busy);
-        repeat (2 * CPB) @(negedge clk);
-        if (n_heard != 17) begin $display("  heard %0d bytes", n_heard); fail("T2 wrong number of bytes sent"); end
-        for (i = 0; i < n_heard && i < 17; i = i + 1)
+        for (i = 0; i < 5; i = i + 1) bus_write(A_TX, 8'h30 + i);
+        @(negedge clk); tx_full = 1;
+        bus_read(A_ST, v); if (v[0] !== 1'b1) fail("T2 STATUS bit0 does not follow tx_full");
+        bus_write(A_TX, 8'h99);                              // dropped
+        @(negedge clk); tx_full = 0; tx_idle = 0;
+        bus_read(A_ST, v); if (v[2] !== 1'b0 || v[0] !== 1'b0) fail("T2 STATUS bit2 does not follow tx_idle");
+        @(negedge clk); tx_idle = 1;
+        if (n_heard != 5) begin $display("  merger got %0d bytes", n_heard); fail("T2 wrong number of bytes"); end
+        for (i = 0; i < n_heard && i < 5; i = i + 1)
             if (log[i] !== 8'h30 + i) fail("T2 byte wrong or out of order");
-        $display("T2 17 bytes sent in order, 3 dropped when the queue was full");
+        if (tx_while_full != 0) fail("T2 a byte was handed over while full");
+        $display("T2 5 bytes handed over in order, 1 dropped while full");
 
         // ---------- T3 TX the software way ----------
-        n_heard = 0;
+        n_heard = 0; wobble = 1;
         for (i = 0; i < 100; i = i + 1) begin
             v = 1;
             while (v[0]) bus_read(A_ST, v);
             sent[i] = $random;
             bus_write(A_TX, {24'b0, sent[i]});
         end
-        v = 0;
-        while (!v[2]) bus_read(A_ST, v);
-        repeat (2 * CPB) @(negedge clk);
-        if (n_heard != 100) begin $display("  heard %0d bytes", n_heard); fail("T3 bytes lost"); end
-        for (i = 0; i < 100; i = i + 1)
+        wobble = 0; @(negedge clk); tx_full = 0;
+        if (n_heard != 100 || tx_while_full != 0) begin $display("  merger got %0d bytes", n_heard); fail("T3 bytes lost"); end
+        for (i = 0; i < 100 && i < n_heard; i = i + 1)
             if (log[i] !== sent[i]) fail("T3 byte differs");
-        $display("T3 100 bytes with polling, none lost, TX idle at the end");
+        $display("T3 100 bytes with polling while the buffer fills and empties, none lost");
 
         // ---------- T4 RX ----------
         send_rx(8'hA7);
-        repeat (2) @(negedge clk);
         bus_read(A_ST, v); if (!v[1]) fail("T4 rx waiting bit not set");
         // a frozen core keeps ren high without rd_strobe: must not consume the byte
         @(negedge clk); en = 1; ren = 1; rd_strobe = 0; addr = A_RX;
@@ -162,7 +177,6 @@ module tb_mmio_devices;
         bus_read(A_RX, v); if (v !== 32'hA7) fail("T4 wrong RX byte");
         bus_read(A_ST, v); if (v[1]) fail("T4 rx waiting not cleared by the read");
         send_rx(8'h11); send_rx(8'h22);
-        repeat (2) @(negedge clk);
         bus_read(A_ST, v); if (!v[3]) fail("T4 overrun not flagged");
         bus_read(A_RX, v); if (v !== 32'h22) fail("T4 overrun did not keep the newer byte");
         bus_read(A_ST, v); if (v[3] || v[1]) fail("T4 overrun/waiting not cleared by the read");
@@ -200,6 +214,7 @@ module tb_mmio_devices;
         if (exits != 1) fail("T7 exit_valid not exactly one pulse");
         if (exit_code !== 32'h2A) fail("T7 exit_code");
         bus_read(A_EXIT, v); if (v !== 32'h2A) fail("T7 EXIT read back");
+        if (exited !== 1'b1) fail("T7 exited not set");
         $display("T7 SYS_EXIT");
 
         // ---------- T8 writes that must do nothing ----------
@@ -209,6 +224,8 @@ module tb_mmio_devices;
         bus_write(32'hF000_0108, 32'h1234);
         bus_read(A_ST, v);  if (v !== 32'h4) fail("T8 STATUS changed by a write");
         bus_read(A_ID, v);  if (v !== 32'h48465433) fail("T8 ID changed by a write");
+        bus_write(A_CID, 32'h0);
+        bus_read(A_CID, v); if (v !== 32'd2) fail("T8 CORE_ID changed by a write");
         bus_read(32'hF000_0108, v); if (v !== 0) fail("T8 unmapped address kept a value");
         if (n_heard != 100) fail("T8 a write to RX/STATUS sent a byte");
         $display("T8 read-only / unmapped writes ignored");
