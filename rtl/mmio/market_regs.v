@@ -1,6 +1,6 @@
 // ============================================================================
-// market_regs.v - the trading hardware on the core's MMIO bus
-//                 (HFT Step 10; three lanes since Step 13)
+// market_regs.v - the trading hardware on the cores' MMIO buses
+//                 (HFT Step 10; three lanes since Step 13; three cores since Step 15)
 //
 //   market_lanes: feed unit --> classifier/dispatcher --> 3 queues --> 3 order books
 //        ^ FEED registers        ^ CLASSIFIER registers        ^ lane L / M / H registers
@@ -22,23 +22,31 @@
 //     +18 LEVEL  (W)  [8] side, [4:0] level -> (R) [15:0] price, [31:16] qty of that level
 //     +1C CNT    (R)  [15:0] overflow, [31:16] missing
 //     +20 CFG    (RW) [4:0] the stock the lane's book follows (writing it empties that book)
-//     +24 TIN    (R)  cycle counter [31:0] when this lane's book last changed
-//     +28 TOUT   (R)  cycle counter [31:0] when this lane's last decision was written
-//     +3C SIGNAL (W)  1 buy / 2 sell: stored and TOUT stamped; other values ignored.
-//                     (R) last decision
+//     +24 TIN    (R)  the lane's core's cycle counter [31:0] when its book last changed
+//     +28 TOUT   (R)  ... when its last decision was written
+//     +3C SIGNAL (W)  1 buy / 2 sell: stored and TOUT stamped; other values (and
+//                     everything while KILL is set) ignored. (R) last decision
 // Starting the feed (START bit0 = 1) empties all three books and clears their
 // STATUS bit0. The class table should be written before the feed starts.
 //
+// Who may use what (three cores, Step 15) - so two cores never touch the same
+// register in the same cycle, and nothing has to wait:
+//   core L (port 0): the feed, the class table, lane L; and lane M / lane H while
+//                    that lane's core has finished (owner_done), e.g. when it isn't
+//                    running at all - so one-core programs can still use all lanes
+//   core M (port 1): lane M; the feed STATUS register (read)
+//   core H (port 2): lane H; the feed STATUS register (read)
+// An access a core isn't allowed: no hit, reads 0, writes are ignored.
+//
 // Bus timing is the same as rtl/mmio/mmio_devices.v: writes are one-cycle wen,
 // rdata is combinational from addr, rd_strobe marks the one cycle a load's data is
-// taken (a STATUS read clears bit0 only then). hit = this module owns addr.
+// taken (a STATUS read clears bit0 only then). hit = this module answers.
 //
-// stamp_in / stamp_out are lane L's (book changed / decision written): they drive
-// the cycle counter's TIN / TOUT registers, so Phase 0 programs keep working. Each
-// lane also has its own TIN / TOUT (+24 / +28), taken from `cycle` on the same edge.
+// Each lane stamps its own core's cycle counter (cycle[32*lane +: 32]): TIN when
+// its book changes, TOUT on a decision; the same stamps go out (stamp_in /
+// stamp_out) to that core's counter TIN / TOUT registers.
 //
-// Test: tb/mmio/tb_market_regs.v; full system: tb/top/tb_soc.v (market_probe,
-// book_demo, lanes_check)
+// Test: tb/mmio/tb_market_regs.v; full system: tb/top/tb_soc.v
 // ============================================================================
 `timescale 1ns/1ps
 `include "mmio_map.vh"
@@ -51,17 +59,22 @@ module market_regs #(
 ) (
     input  wire        clk,
     input  wire        rst,             // active high
-    input  wire        en,
-    input  wire        wen,
-    input  wire        ren,
-    input  wire        rd_strobe,
-    input  wire [31:0] addr,
-    input  wire [31:0] wdata,
-    output reg  [31:0] rdata,
-    output wire        hit,
-    input  wire [31:0] cycle,           // the cycle counter (for the lanes' TIN / TOUT)
-    output wire        stamp_in,
-    output wire        stamp_out
+
+    // the three cores' MMIO buses: [0] L, [1] M, [2] H
+    input  wire [2:0]  en,
+    input  wire [2:0]  wen,
+    input  wire [2:0]  ren,
+    input  wire [2:0]  rd_strobe,
+    input  wire [95:0] addr,
+    input  wire [95:0] wdata,
+    output wire [95:0] rdata,
+    output wire [2:0]  hit,
+
+    input  wire [2:0]  owner_done,      // that core has finished: core L may use its lane
+    input  wire        kill,            // mailbox KILL: SIGNAL writes ignored
+    input  wire [95:0] cycle,           // each core's cycle counter [31:0]
+    output wire [2:0]  stamp_in,        // lane i's book changed      -> core i's TIN
+    output wire [2:0]  stamp_out        // lane i's decision written  -> core i's TOUT
 );
     localparam [31:0] FEED_BASE = `ADDR_FEED_CTRL;
     localparam [31:0] CLS_BASE  = `ADDR_CLASSIFIER;
@@ -69,72 +82,102 @@ module market_regs #(
                       O_DEPTH = `LANE_DEPTH_OFF, O_IND = `LANE_IND_OFF, O_LAST = `LANE_LAST_OFF,
                       O_LEVEL = `LANE_LEVEL_OFF, O_CNT = `LANE_CNT_OFF, O_CFG = `LANE_CFG_OFF,
                       O_TIN = `LANE_TIN_OFF, O_TOUT = `LANE_TOUT_OFF, O_SIGNAL = `LANE_SIGNAL_OFF;
-    localparam [7:0]  O_START = `FEED_START_OFF;
+    localparam [7:0]  O_START = `FEED_START_OFF, O_FSTATUS = `FEED_STATUS_OFF;
     localparam [7:0]  O_CLS_LO = `CLS_LO_OFF, O_CLS_HI = `CLS_HI_OFF, O_CLS_IGN = `CLS_IGN_OFF;
 
-    wire feed_hit = en && (addr[31:4] == FEED_BASE[31:4]);
-    wire cls_hit  = en && (addr[31:4] == CLS_BASE[31:4]);
-    // lanes: 0xF000_0100 / 0200 / 0300 -> lane 0 / 1 / 2
-    wire lane_grp = en && (addr[31:12] == 20'hF0000) && (addr[11:8] >= 4'h1) && (addr[11:8] <= 4'h3);
-    wire [1:0] lane = addr[9:8] - 2'd1;
-    assign hit = feed_hit || cls_hit || lane_grp;
-    wire [7:0] off = addr[7:0];
-
-    wire feed_go = wen && feed_hit && (addr[3:0] == O_START[3:0]) && wdata[0];
-    wire cls_wr  = wen && cls_hit && (addr[3:0] == O_CLS_LO[3:0] || addr[3:0] == O_CLS_HI[3:0]);
+    // ---------------- core L: feed and class table ----------------
+    wire [31:0] a0 = addr[31:0];
+    wire feed_hit0 = en[0] && (a0[31:4] == FEED_BASE[31:4]);
+    wire cls_hit0  = en[0] && (a0[31:4] == CLS_BASE[31:4]);
+    wire feed_go   = wen[0] && feed_hit0 && (a0[3:0] == O_START[3:0]) && wdata[0];
+    wire cls_wr    = wen[0] && cls_hit0 && (a0[3:0] == O_CLS_LO[3:0] || a0[3:0] == O_CLS_HI[3:0]);
 
     // ---------------- feed + classifier + 3 lanes ----------------
-    wire [31:0] feed_rdata, cls_rdata;
+    wire [31:0] feed_rdata, cls_rdata, feed_status;
     wire [15:0] ign_cnt;
     wire [47:0] lane_cnt, bbp, bbq, bap, baq, last, ovf, miss, rd_px, rd_qty;
     wire [14:0] bid_n, ask_n;
     wire [11:0] q_count;
     wire [2:0]  updated;
     wire        m_running, m_done;
-    reg  [2:0]  book_clear;
+    wire [2:0]  book_clear;
     reg  [14:0] sym;                    // the stock each lane follows (5 bits each)
     reg  [2:0]  rd_side;                // LEVEL select of each lane: side bit...
     reg  [14:0] rd_idx;                 // ...and level (5 bits each)
 
     market_lanes #(.FEED_INIT(FEED_INIT), .DEPTH_L(DEPTH_L), .DEPTH_M(DEPTH_M), .DEPTH_H(DEPTH_H)) u_lanes (
         .clk(clk), .rst(rst),
-        .reg_wen(wen && feed_hit), .reg_addr(addr[3:0]), .reg_wdata(wdata), .reg_rdata(feed_rdata),
-        .cls_wen(cls_wr), .cls_waddr(addr[2]), .cls_wdata(wdata), .cls_raddr(addr[2]), .cls_rdata(cls_rdata),
+        .reg_wen(wen[0] && feed_hit0), .reg_addr(a0[3:0]), .reg_wdata(wdata[31:0]), .reg_rdata(feed_rdata),
+        .cls_wen(cls_wr), .cls_waddr(a0[2]), .cls_wdata(wdata[31:0]), .cls_raddr(a0[2]), .cls_rdata(cls_rdata),
         .ign_cnt(ign_cnt), .lane_cnt(lane_cnt),
         .clear(book_clear), .sym_sel(sym), .hold(3'b000), .q_count(q_count),
         .best_bid_px(bbp), .best_bid_qty(bbq), .best_ask_px(bap), .best_ask_qty(baq),
         .bid_n(bid_n), .ask_n(ask_n), .last_trade(last), .overflow_cnt(ovf), .missing_cnt(miss),
         .updated(updated), .rd_side(rd_side), .rd_idx(rd_idx), .rd_px(rd_px), .rd_qty(rd_qty),
-        .running(m_running), .done(m_done));
+        .running(m_running), .done(m_done), .feed_status(feed_status));
 
-    // ---------------- lane registers ----------------
+    // ---------------- the three lane register blocks ----------------
     reg  [5:0]  signal;                 // 2 bits per lane
     reg  [95:0] t_in, t_out;            // 32 bits per lane
     reg  [2:0]  changed;
-    reg  [2:0]  cfg_wr, sig_wr, lvl_wr, status_read;
-    integer l;
+    wire [2:0]  use_l;                  // lane i is driven by core L's bus (borrowed)
+    wire [2:0]  p_hit, cfg_wr, lvl_wr, sig_wr, status_read;
+    wire [95:0] p_wdata, l_rdata;
+    wire [23:0] p_off;
 
-    always @(*) begin
-        for (l = 0; l < 3; l = l + 1) begin
-            cfg_wr[l]      = wen && lane_grp && (lane == l) && (off == O_CFG);
-            lvl_wr[l]      = wen && lane_grp && (lane == l) && (off == O_LEVEL);
-            sig_wr[l]      = wen && lane_grp && (lane == l) && (off == O_SIGNAL) &&
-                             (wdata == 32'd1 || wdata == 32'd2);
-            status_read[l] = ren && rd_strobe && lane_grp && (lane == l) && (off == O_STATUS);
-            book_clear[l]  = feed_go || cfg_wr[l];
+    genvar g;
+    generate
+        for (g = 0; g < 3; g = g + 1) begin : lane
+            wire        src_l = (g != 0) && owner_done[g];
+            wire        p_en  = src_l ? en[0]        : en[g];
+            wire        p_wen = src_l ? wen[0]       : wen[g];
+            wire        p_ren = src_l ? ren[0]       : ren[g];
+            wire        p_stb = src_l ? rd_strobe[0] : rd_strobe[g];
+            wire [31:0] p_a   = src_l ? addr[31:0]   : addr[32*g +: 32];
+            assign use_l[g] = src_l;
+            assign p_hit[g] = p_en && (p_a[31:12] == 20'hF0000) && (p_a[11:8] == g + 1);
+            assign p_off[8*g +: 8]    = p_a[7:0];
+            assign p_wdata[32*g +: 32] = src_l ? wdata[31:0] : wdata[32*g +: 32];
+            assign cfg_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_CFG);
+            assign lvl_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_LEVEL);
+            assign sig_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_SIGNAL) && !kill &&
+                                    (p_wdata[32*g +: 32] == 32'd1 || p_wdata[32*g +: 32] == 32'd2);
+            assign status_read[g] = p_hit[g] && p_ren && p_stb && (p_a[7:0] == O_STATUS);
+            assign book_clear[g]  = feed_go || cfg_wr[g];
+
+            reg [31:0] r;
+            always @(*) begin
+                case (p_a[7:0])
+                    O_STATUS: r = {8'b0, 3'b0, ask_n[5*g +: 5], 3'b0, bid_n[5*g +: 5], 7'b0, changed[g]};
+                    O_BID:    r = {16'b0, bbp[16*g +: 16]};
+                    O_ASK:    r = {16'b0, bap[16*g +: 16]};
+                    O_DEPTH:  r = {baq[16*g +: 16], bbq[16*g +: 16]};
+                    O_IND:    r = 32'h0;
+                    O_LAST:   r = {16'b0, last[16*g +: 16]};
+                    O_LEVEL:  r = {rd_qty[16*g +: 16], rd_px[16*g +: 16]};
+                    O_CNT:    r = {miss[16*g +: 16], ovf[16*g +: 16]};
+                    O_CFG:    r = {27'b0, sym[5*g +: 5]};
+                    O_TIN:    r = t_in[32*g +: 32];
+                    O_TOUT:   r = t_out[32*g +: 32];
+                    O_SIGNAL: r = {30'b0, signal[2*g +: 2]};
+                    default:  r = 32'h0;
+                endcase
+            end
+            assign l_rdata[32*g +: 32] = p_hit[g] ? r : 32'h0;
         end
-    end
+    endgenerate
 
+    integer l;
     always @(posedge clk) begin
         if (rst) begin
             sym <= 15'd0; changed <= 3'b000; rd_side <= 3'b000; rd_idx <= 15'd0;
             signal <= 6'd0; t_in <= 96'd0; t_out <= 96'd0;
         end else begin
             for (l = 0; l < 3; l = l + 1) begin
-                if (cfg_wr[l]) sym[5*l +: 5] <= wdata[4:0];
-                if (lvl_wr[l]) begin rd_side[l] <= wdata[8]; rd_idx[5*l +: 5] <= wdata[4:0]; end
-                if (sig_wr[l]) begin signal[2*l +: 2] <= wdata[1:0]; t_out[32*l +: 32] <= cycle; end
-                if (updated[l]) t_in[32*l +: 32] <= cycle;
+                if (cfg_wr[l]) sym[5*l +: 5] <= p_wdata[32*l +: 5];
+                if (lvl_wr[l]) begin rd_side[l] <= p_wdata[32*l + 8]; rd_idx[5*l +: 5] <= p_wdata[32*l +: 5]; end
+                if (sig_wr[l]) begin signal[2*l +: 2] <= p_wdata[32*l +: 2]; t_out[32*l +: 32] <= cycle[32*l +: 32]; end
+                if (updated[l]) t_in[32*l +: 32] <= cycle[32*l +: 32];
                 if (book_clear[l])         changed[l] <= 1'b0;
                 else if (updated[l])       changed[l] <= 1'b1;   // a new change wins over a read
                 else if (status_read[l])   changed[l] <= 1'b0;
@@ -142,37 +185,25 @@ module market_regs #(
         end
     end
 
-    assign stamp_in  = updated[0];
-    assign stamp_out = sig_wr[0];
+    assign stamp_in  = updated;
+    assign stamp_out = sig_wr;
 
-    // ---------------- read data ----------------
-    reg [31:0] lane_rdata;
-    always @(*) begin
-        lane_rdata = 32'h0;
-        case (off)
-            O_STATUS: lane_rdata = {8'b0, 3'b0, ask_n[5*lane +: 5], 3'b0, bid_n[5*lane +: 5], 7'b0, changed[lane]};
-            O_BID:    lane_rdata = {16'b0, bbp[16*lane +: 16]};
-            O_ASK:    lane_rdata = {16'b0, bap[16*lane +: 16]};
-            O_DEPTH:  lane_rdata = {baq[16*lane +: 16], bbq[16*lane +: 16]};
-            O_IND:    lane_rdata = 32'h0;
-            O_LAST:   lane_rdata = {16'b0, last[16*lane +: 16]};
-            O_LEVEL:  lane_rdata = {rd_qty[16*lane +: 16], rd_px[16*lane +: 16]};
-            O_CNT:    lane_rdata = {miss[16*lane +: 16], ovf[16*lane +: 16]};
-            O_CFG:    lane_rdata = {27'b0, sym[5*lane +: 5]};
-            O_TIN:    lane_rdata = t_in[32*lane +: 32];
-            O_TOUT:   lane_rdata = t_out[32*lane +: 32];
-            O_SIGNAL: lane_rdata = {30'b0, signal[2*lane +: 2]};
-            default:  lane_rdata = 32'h0;
-        endcase
-    end
-
-    always @(*) begin
-        rdata = 32'h0;
-        if (feed_hit) rdata = feed_rdata;
-        else if (cls_hit) begin
-            if (addr[3:0] == O_CLS_IGN[3:0])                                   rdata = {16'b0, ign_cnt};
-            else if (addr[3:0] == O_CLS_LO[3:0] || addr[3:0] == O_CLS_HI[3:0]) rdata = cls_rdata;
+    // ---------------- read data and hit, per core ----------------
+    // core L: feed, class table, lane L, and the lanes it borrows
+    wire [31:0] cls_r = (a0[3:0] == O_CLS_IGN[3:0]) ? {16'b0, ign_cnt} :
+                        (a0[3:0] == O_CLS_LO[3:0] || a0[3:0] == O_CLS_HI[3:0]) ? cls_rdata : 32'h0;
+    wire [2:0] own0 = {use_l[2] & p_hit[2], use_l[1] & p_hit[1], p_hit[0]};
+    assign hit[0] = feed_hit0 || cls_hit0 || (|own0);
+    assign rdata[31:0] = feed_hit0 ? feed_rdata : cls_hit0 ? cls_r :
+                         (l_rdata[31:0] | (use_l[1] ? l_rdata[63:32] : 32'h0) | (use_l[2] ? l_rdata[95:64] : 32'h0));
+    // cores M and H: their own lane (unless lent to core L) and the feed STATUS
+    generate
+        for (g = 1; g < 3; g = g + 1) begin : other
+            wire [31:0] a = addr[32*g +: 32];
+            wire fs = en[g] && (a == FEED_BASE + {24'b0, O_FSTATUS});
+            wire mine = p_hit[g] && !use_l[g];
+            assign hit[g] = fs || mine;
+            assign rdata[32*g +: 32] = fs ? feed_status : mine ? l_rdata[32*g +: 32] : 32'h0;
         end
-        else if (lane_grp) rdata = lane_rdata;
-    end
+    endgenerate
 endmodule
