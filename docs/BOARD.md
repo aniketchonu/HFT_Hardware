@@ -89,10 +89,24 @@ press reset, type something, and press Ctrl-D to end.
 | LED | Meaning |
 |---|---|
 | 0 | blinks: the 50 MHz clock runs |
-| 1 | the core is running (clock locked, reset button not pressed) |
-| 2 | the program finished |
-| 3 | it finished with exit code 0 (all checks passed) |
-| 15-8 | exit code (number of failed checks) |
+| 1 | the cores are running (clock locked, reset button not pressed) |
+| 2 | every core the program uses has finished |
+| 3 | ... and every exit code was 0 (all checks passed) |
+| 7-5 | core L / M / H finished (a core the program doesn't use counts as finished) |
+| 15-8 | core L's exit code (number of failed checks) |
+
+## Three cores, one UART (Step 15)
+
+Since Step 15 the chip has three cores and they share the one UART. Every piece of
+text arrives with the core's letter in front: `L: ` (or `M: `, `H: `). A line longer
+than 64 characters, or text that waited a while without a line end (like an echo),
+comes in more than one piece; the next piece starts with `L+ `, and the merger ends
+the earlier piece with `
+` so a terminal shows it on its own line.
+`board_check.py` takes the pieces apart, puts each core's text back together and
+compares each one with the model. In a terminal (PuTTY) you see the tags; the sample
+outputs below show the text without them. Programs from Phase 0 run on core L alone
+(cores M and H don't run), so all their lines start with `L: `.
 
 ## The C benchmarks (Step 7)
 
@@ -195,6 +209,24 @@ side of the diff.
 
 (These are the numbers since Step 13, where every message spends one cycle in its lane's
 queue. The Step 11 board run, before that, printed 34 changes and 13 decisions, 16 to 33 cycles.)
+
+## All three cores (Step 15)
+
+`sw/programs/tri_hello` runs on all three cores (the same program; each core reads its
+own number): a message goes round L -> M -> H -> L through the mailbox, each core counts
+in the shared RAM, each makes a decision in its own lane, core L tries (and fails) to
+change lane M, and core H sets KILL, after which no lane takes a decision. Each core
+checks itself; LED3 on = all three passed.
+
+```
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/build_board.tcl -tclargs tri_hello"
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/program_board.tcl -tclargs tri_hello"
+python.exe scripts/board_check.py --port COM10 --prog tri_hello --runs 2
+```
+
+The build sees the `m/` and `h/` folders in `tb/vectors/core/tri_hello/` and puts all three
+cores in the chip (8 block RAMs each). Each core's text is compared on its own; the order
+the cores' lines come out in depends on the UART speed, so that is not compared.
 
 ## One core, three lanes (Step 13)
 
