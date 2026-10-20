@@ -155,6 +155,19 @@ HAL_INLINE int32_t  mom_slope(void) { return mom_slope_of(mom_ind()); }
 HAL_INLINE uint32_t mom_count(void) { return (mom_ind() >> 25) & 31u; }
 HAL_INLINE uint32_t mom_valid(void) { return (mom_ind() & MOM_VALID) != 0u; }
 
+/* ---- lane H's jump detector (Step 21) ----
+ * The hardware compares each new bid + ask of lane H's book with the one before; a
+ * step bigger than T is a jump and starts a cool-down of N book changes, during which
+ * lane H ignores decisions (like KILL). After reset T = 40, N = 0 (counting only). */
+#define JUMP_COOLING 0x80000000u
+HAL_INLINE uint32_t jump_ind(void)     { return mmio_read(ADDR_LANE_H + LANE_IND_OFF); }
+HAL_INLINE uint32_t jump_cooling(void) { return (jump_ind() & JUMP_COOLING) != 0u; }
+HAL_INLINE uint32_t jump_count(void)   { return (jump_ind() >> 20) & 0xFFu; }
+HAL_INLINE uint32_t jump_step(void)    { return jump_ind() & 0xFFFFu; }
+HAL_INLINE void     jump_set(uint32_t t, uint32_t n) {
+    mmio_write(ADDR_LANE_H + LANE_IND_OFF, ((n & 15u) << 16) | (t & 0xFFFFu));
+}
+
 /* ---- lane L under its Phase 0 names (Steps 9/10) ---- */
 HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
 HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
