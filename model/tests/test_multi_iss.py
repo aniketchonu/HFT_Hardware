@@ -10,8 +10,9 @@ behind it asks only after the divide.
 """
 from minitest import check, check_eq, run_tests
 import hw_defs as H
+from mailbox_model import Mailbox
 from multi_iss import TriCore
-from rv32_asm import i_op, jal, li, load, r_op, store
+from rv32_asm import branch, i_op, jal, li, load, r_op, store
 from rv32im_iss import ISS, PIPE_FILL
 
 SH, MM = 28, 30
@@ -93,6 +94,47 @@ def test_exit_codes_and_regs_kept():
     check(sum(sim.waits) > 0, "they collide")
     for i in range(3):
         check_eq(sim.cycles(i), want + sim.waits[i], f"core {i}: cycles = alone + cycles waited")
+
+
+def test_mailbox_edges():
+    mb = Mailbox()
+    MB = H.ADDR_MAILBOX
+    mb.write(0, MB + 4, 77, 10)                                   # L -> M on edge 10
+    check_eq(mb.read(1, MB + 0xC, 11) & 1, 1, "M sees news from L")
+    check_eq(mb.read(1, MB + 0, 11), 77)
+    check_eq(mb.read(1, MB + 0xC, 12) & 1, 0, "the read cleared it")
+    mb.read(1, MB + 0, 20)                                         # a read on edge 20 ...
+    mb.write(0, MB + 4, 78, 20)                                    # ... and a send on the same edge
+    check_eq(mb.read(1, MB + 0xC, 21) & 1, 1, "the send on the read's edge wins")
+    mb.write(2, MB + 0xC, 1, 30)
+    check_eq(mb.read(0, MB + 0xC, 30) & 8, 0, "KILL set on edge 30: a read sampling at 30 doesn't see it")
+    check_eq(mb.read(0, MB + 0xC, 31) & 8, 8)
+    mb.write(1, MB + 4, 5, 40)
+    check_eq(mb.read(1, MB + 0xC, 41) & 2, 0, "sending to yourself does nothing")
+
+
+def test_mailbox_ring_between_cores():
+    MBOFF = H.ADDR_MAILBOX - (H.MMIO_PREFIX << 28)
+    # L sends 5 to M; M waits for it (polling STATUS), adds 1, sends to L; L waits
+    poll = lambda frm: [load("lw", 6, MM, MBOFF + 0xC), i_op("andi", 6, 6, 1 << frm), branch("beq", 6, 0, -8)]
+    lp = prog([i_op("addi", 5, 0, 5), store("sw", 5, MM, MBOFF + 4)] + poll(1) + [load("lw", 10, MM, MBOFF + 4)], 10)
+    mp = prog(poll(0) + [load("lw", 5, MM, MBOFF + 0), i_op("addi", 5, 5, 1), store("sw", 5, MM, MBOFF + 0)], 5)
+    sim = TriCore([(lp, []), (mp, []), (prog([]), [])]).run()
+    check_eq(sim.cores[0].result.exit_code, 6)
+    check_eq(sim.cores[1].result.exit_code, 6)
+
+
+def test_same_edge_read_sees_the_old_value():
+    """L sends on the very edge M reads the slot: M must get the old value (0), as in
+    the hardware (a read sees the registers after the edge before)"""
+    MBOFF = H.ADDR_MAILBOX - (H.MMIO_PREFIX << 28)
+    lp = prog([i_op("addi", 5, 0, 5), store("sw", 5, MM, MBOFF + 4)])
+    mp = prog([i_op("addi", 6, 0, 1), load("lw", 10, MM, MBOFF + 0)], 10)
+    sim = TriCore([(lp, []), (mp, []), (prog([]), [])]).run()
+    check_eq(sim.cores[1].result.exit_code, 0, "read on the send's edge: old value")
+    mp2 = prog([i_op("addi", 6, 0, 1), i_op("addi", 6, 0, 1), load("lw", 10, MM, MBOFF + 0)], 10)
+    sim2 = TriCore([(lp, []), (mp2, []), (prog([]), [])]).run()
+    check_eq(sim2.cores[1].result.exit_code, 5, "one edge later: the new value")
 
 
 if __name__ == "__main__":
