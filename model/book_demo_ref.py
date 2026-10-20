@@ -18,13 +18,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from book_model import Book                      # noqa: E402
 from feed_model import run_feed                  # noqa: E402
+import hw_defs                                   # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FEED = ROOT / "tb/vectors/feed/feed.hex"
 OUT = ROOT / "sw/programs/book_demo/book_exp.h"
 DEMO_SYM = 3            # the busiest stock of the demo feed
 DEMO_COUNT = 1024
-DEPTH = 8
+DEPTH = hw_defs.LANE_L_DEPTH    # lane L's book: 16 levels since Step 18
 
 
 def final_book():
