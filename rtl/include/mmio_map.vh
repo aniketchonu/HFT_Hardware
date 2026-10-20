@@ -89,9 +89,13 @@
 `define LANE_IND_OFF       8'h10   // lane L (Step 19): R [24:0] EMA of (bid+ask) x 256, [28:25] k, [31] valid;
                                    //   W [3:0] k. Lane M (Step 20): R [24:0] slope of the last 16 prices
                                    //   (signed), [29:25] prices in the history, [30] busy, [31] valid.
-                                   //   Lane H: reads 0 (jump info, Step 21)
+                                   //   Lane H (Step 21): R [15:0] last price step, [19:16] cool-down left,
+                                   //   [27:20] jumps (up to 255), [31] cooling (decisions ignored);
+                                   //   W [15:0] jump threshold T, [19:16] cool-down N
 `define MOM_N              16      // prices in lane M's history
 `define MOM_LATENCY        17      // edges from a new price to its slope
+`define JUMP_T_RESET       16'd40  // lane H's jump threshold after reset (on bid + ask)
+`define JUMP_N_RESET       4'd0    // lane H's cool-down after reset: 0 = jumps counted, nothing blocked
 `define EMA_K_RESET        4'd3    // lane L's EMA k after reset
 `define EMA_FRAC           8       // fraction bits of the EMA
 `define LANE_LAST_OFF      8'h14   // R: price of the last trade of this lane's stock
