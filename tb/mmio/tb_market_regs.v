@@ -27,7 +27,8 @@
 //      the Python model for its stock; IGN = the other stocks' messages; each lane's
 //      book changed exactly once per message of its stock; TIN = cycle counter at
 //      its last change; stamp_in = lane L's changes; lane L's IND = the Python EMA of
-//      the whole run (k 3, lane_ema_L.txt), lanes M / H IND 0
+//      the whole run (k 3, lane_ema_L.txt); lane M's IND = the Python history count and
+//      slope (lane_mom_M.txt, Step 20); lane H IND 0
 //   M4 STATUS bit0 of each lane: set by its book's change only, stays set until a
 //      STATUS read of that lane takes it (no rd_strobe: no clear; another lane's
 //      read: no clear); a change in the very cycle of the read wins
@@ -39,7 +40,9 @@
 //      that core only; lane i's stamps use core i's counter
 //   M8 KILL: SIGNAL writes ignored (no stamp, value kept) while it is set
 //   M9 (Step 19) lane L's IND: writing k keeps the average and the book; START and
-//      CFG empty it; only core L's lane L port sets k (lanes M / H ignore IND writes)
+//      CFG empty it; only core L's lane L port sets k (lanes M / H ignore IND writes).
+//      (Step 20) a second run gives lane M the same slope; an IND write doesn't
+//      change it; CFG empties the history
 // M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
@@ -143,7 +146,7 @@ module tb_market_regs;
     end
 
     reg [63:0] feed_buf [0:1023];
-    integer e_ema_v, e_ema_a;
+    integer e_ema_v, e_ema_a, e_mom_v, e_mom_n, e_mom_s;
     integer e_total, e_ours [0:2], e_bn [0:2], e_an [0:2], e_ov [0:2], e_ms [0:2], e_lt [0:2], v1, v2, line;
     reg [15:0] e_bp [0:3*DEPTH-1], e_bq [0:3*DEPTH-1], e_ap [0:3*DEPTH-1], e_aq [0:3*DEPTH-1];
     integer syms [0:2];
@@ -182,6 +185,12 @@ module tb_market_regs;
         efd = $fopen(fname, "r");
         if (efd == 0) begin $display("FAIL cannot open %0s", fname); $display("TEST FAILED"); $finish; end
         r = $fscanf(efd, "%h %h", e_ema_v, e_ema_a);
+        $fclose(efd);
+        // lane M's history + slope at the end of that run, from the Python model
+        $sformat(fname, "%0s/book/lane_mom_M.txt", vec_dir);
+        efd = $fopen(fname, "r");
+        if (efd == 0) begin $display("FAIL cannot open %0s", fname); $display("TEST FAILED"); $finish; end
+        r = $fscanf(efd, "%h %h %h", e_mom_v, e_mom_n, e_mom_s);
         $fclose(efd);
 
         // ---- M1 ----
@@ -271,8 +280,10 @@ module tb_market_regs;
             rd(LANE(l) + 32'h14, v); if (v !== e_lt[l]) fail("M3 LAST");
             rd(LANE(l) + 32'h1C, v); if (v !== {e_ms[l][15:0], e_ov[l][15:0]}) fail("M3 CNT");
             rd(LANE(l) + 32'h10, v);
+            while (l == 1 && v[30]) rd(LANE(l) + 32'h10, v);     // lane M: wait for the last slope to finish
             if (l == 0) begin if (v !== {e_ema_v[0], 2'b0, 4'd3, e_ema_a[24:0]}) begin $display("  IND %h, want valid %0d avg %h", v, e_ema_v, e_ema_a); fail("M3 lane L IND not the Python EMA"); end end
-            else if (v !== 0) fail("M3 lane M / H IND not 0");
+            else if (l == 1) begin if (v !== {e_mom_v[0], 1'b0, e_mom_n[4:0], e_mom_s[24:0]}) begin $display("  IND %h, want valid %0d count %0d slope %h", v, e_mom_v, e_mom_n, e_mom_s); fail("M3 lane M IND not the Python slope"); end end
+            else if (v !== 0) fail("M3 lane H IND not 0");
             rd(LANE(l) + 32'h24, v); if (v !== last_chg[l]) fail("M3 TIN not the cycle of the last change");
             for (i = 0; i < DEPTH; i = i + 1) begin
                 wr(LANE(l) + 32'h18, i);         rd(LANE(l) + 32'h18, v);
@@ -395,7 +406,7 @@ module tb_market_regs;
         lo = 32'hFFFF_FFFF;
         lo[7:6] = 2'd0; lo[13:12] = 2'd1; lo[19:18] = 2'd2;
         wr(CLS + 0, lo); wr(CLS + 4, 32'hFFFF_FFFF);
-        wr(LANE(0) + 32'h20, 3);
+        wr(LANE(0) + 32'h20, 3); wr(LANE(1) + 32'h20, 6); wr(LANE(2) + 32'h20, 9);
         rd(LANE(0) + 32'h10, v); if (v[31] !== 1'b0) fail("M9 CFG did not empty the EMA");
         if (v[28:25] !== 4'd3) fail("M9 k changed by CFG");
         wr(FEED + 4, 1024); wr(FEED + 0, 1);
@@ -415,7 +426,12 @@ module tb_market_regs;
         @(negedge clk); en12 = 0; wen12 = 0;
         rd(LANE(0) + 32'h10, v); if (v[28:25] !== 4'd5) fail("M9 lane M's IND write changed lane L's k");
         owner_done = 3'b110;
-        rd(LANE(1) + 32'h10, v); if (v !== 0) fail("M9 lane M's IND not 0");
+        rd(LANE(1) + 32'h10, v);
+        while (v[30]) rd(LANE(1) + 32'h10, v);                 // wait for the last slope to finish
+        if (v !== {e_mom_v[0], 1'b0, e_mom_n[4:0], e_mom_s[24:0]}) begin $display("  lane M IND %h", v); fail("M9 lane M slope: 2nd run / IND write"); end
+        rd(LANE(2) + 32'h10, v); if (v !== 0) fail("M9 lane H's IND not 0");
+        wr(LANE(1) + 32'h20, 6);                             // CFG empties lane M's history
+        rd(LANE(1) + 32'h10, v); if (v !== 0) fail("M9 CFG did not empty lane M's history");
         wr(FEED + 4, 0); wr(FEED + 0, 1);                    // START empties it, k stays
         rd(LANE(0) + 32'h10, v);
         if (v[31] !== 1'b0 || v[24:0] !== 0) fail("M9 START did not empty the EMA");
