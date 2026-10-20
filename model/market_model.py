@@ -32,6 +32,10 @@ system nothing holds a lane, so the queues never fill and this is exact:
     SIGNAL 1/2 written on edge W: that lane's TOUT = counter value just before edge W
       (ignored while KILL is set, i.e. KILL written on an edge before W)
     CFG of a lane written on edge W: that lane's book emptied (a message applied on W is lost)
+    lane L's EMA (Step 19, ema_model.py): updated on the same edge as STATUS bit0 / TIN
+      (W + 5 + i), from the book as it is after W + 4 + i, with k as it is after edge
+      W + 4 + i; emptied together with the book (the empty wins over an update on that
+      edge). IND written on edge W: k from edge W on (an update on W still uses the old k)
 Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
 counter TIN / TOUT registers (0xF000_0048 / 4C).
 Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
@@ -47,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                        # noqa: E402
 from book_model import Book                                # noqa: E402
 from feed_model import FEED_DEPTH, parse                   # noqa: E402
+from ema_model import K_RESET, ema_step, ind_value       # noqa: E402
 
 STORE_EDGE = 4          # same as the cycle counter's CYCLE_CLEAR_OFFSET (rv32im_iss.py)
 LOAD_EDGE = 3           # = CYCLE_READ_OFFSET + 1
@@ -93,8 +98,19 @@ class Market:
         self.changed_set = [[], [], []]   # edges where STATUS bit0 gets set
         self.changed_clear = [-1, -1, -1]
         self.tin_events = [[], [], []]    # (edge TIN is written, value)
+        self.ema_events = [(-1, 0, False)]   # lane L's EMA: (edge, avg, valid) from that edge on
+        self.ema_k = [(-1, K_RESET)]         # (edge, k) from that edge on
 
     # ---- helpers ----
+    def k_at(self, e):
+        """lane L's EMA k as it is after edge e"""
+        return [k for edge, k in self.ema_k if edge <= e][-1]
+
+    def ind_at(self, s):
+        """lane L's IND as a load sampling at edge s sees it"""
+        _, avg, valid = [ev for ev in self.ema_events if ev[0] <= s - 1][-1]
+        return ind_value(avg, valid, self.k_at(s - 1))
+
     def table_at(self, e):
         """(CLS_LO, CLS_HI) as they are after edge e"""
         lo, hi = ALL_IGNORE, ALL_IGNORE
@@ -135,6 +151,11 @@ class Market:
             if self.books[lane].apply(m.mtype, m.side, m.symbol, m.price, m.qty):
                 self.changed_set[lane].append(e + 1)
                 self.tin_events[lane].append((e + 1, e - self.bases[lane](e)))   # counter just before edge e + 1
+                if lane == 0:
+                    bp, _, ap, _ = self.books[0].best()
+                    _, avg, valid = self.ema_events[-1]
+                    avg, valid = ema_step(avg, valid, bp, ap, self.k_at(e))
+                    self.ema_events.append((e + 1, avg, valid))
         if self.applied_to is None or upto > self.applied_to:
             self.applied_to = upto
 
@@ -145,6 +166,8 @@ class Market:
         self.lost_at[lane] = t
         self.changed_set[lane] = []
         self.changed_clear[lane] = t
+        if lane == 0:                       # the EMA is emptied too; an update on t is lost
+            self.ema_events = [ev for ev in self.ema_events if ev[0] < t] + [(t, 0, False)]
 
     def _changed_at(self, lane, s):
         """STATUS bit0 of a lane as a load sampling at edge s sees it"""
@@ -212,6 +235,8 @@ class Market:
             self._clear_book(lane, t)
         elif off == H.LANE_LEVEL_OFF:
             self.level_sel[lane] = ((value >> 8) & 1, value & 0x1F)
+        elif off == H.LANE_IND_OFF and lane == 0:
+            self.ema_k.append((t, value & 0xF))
         elif off == H.LANE_SIGNAL_OFF and value in (1, 2) and not (self.kill_at is not None and self.kill_at <= t - 1):
             self.signal[lane] = value
             self.tout[lane] = ((t - 1) - self.bases[lane](t - 1)) & 0xFFFFFFFF
@@ -279,6 +304,8 @@ class Market:
             return (b.missing << 16) | b.overflow
         if off == H.LANE_CFG_OFF:
             return self.syms[lane]
+        if off == H.LANE_IND_OFF:
+            return self.ind_at(s) if lane == 0 else 0
         if off == H.LANE_TIN_OFF:
             return self.t_in(lane, s)
         if off == H.LANE_TOUT_OFF:
