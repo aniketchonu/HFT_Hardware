@@ -28,7 +28,8 @@
 //      book changed exactly once per message of its stock; TIN = cycle counter at
 //      its last change; stamp_in = lane L's changes; lane L's IND = the Python EMA of
 //      the whole run (k 3, lane_ema_L.txt); lane M's IND = the Python history count and
-//      slope (lane_mom_M.txt, Step 20); lane H IND 0
+//      slope (lane_mom_M.txt, Step 20); lane H's IND = the Python jump detector with
+//      T 40, N 0 (lane_jump_H.txt, Step 21)
 //   M4 STATUS bit0 of each lane: set by its book's change only, stays set until a
 //      STATUS read of that lane takes it (no rd_strobe: no clear; another lane's
 //      read: no clear); a change in the very cycle of the read wins
@@ -43,6 +44,10 @@
 //      CFG empty it; only core L's lane L port sets k (lanes M / H ignore IND writes).
 //      (Step 20) a second run gives lane M the same slope; an IND write doesn't
 //      change it; CFG empties the history
+//   M10 (Step 21) lane H's jump detector: a whole run with T 0, N 15 (set through IND)
+//      ends cooling with the Python state; a decision then is ignored (no stamp,
+//      SIGNAL kept); changing N doesn't end a running cool-down; CFG ends it and
+//      decisions are taken again
 // M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
@@ -147,6 +152,7 @@ module tb_market_regs;
 
     reg [63:0] feed_buf [0:1023];
     integer e_ema_v, e_ema_a, e_mom_v, e_mom_n, e_mom_s;
+    integer e_jmp_s [0:1], e_jmp_c [0:1], e_jmp_n [0:1];
     integer e_total, e_ours [0:2], e_bn [0:2], e_an [0:2], e_ov [0:2], e_ms [0:2], e_lt [0:2], v1, v2, line;
     reg [15:0] e_bp [0:3*DEPTH-1], e_bq [0:3*DEPTH-1], e_ap [0:3*DEPTH-1], e_aq [0:3*DEPTH-1];
     integer syms [0:2];
@@ -191,6 +197,12 @@ module tb_market_regs;
         efd = $fopen(fname, "r");
         if (efd == 0) begin $display("FAIL cannot open %0s", fname); $display("TEST FAILED"); $finish; end
         r = $fscanf(efd, "%h %h %h", e_mom_v, e_mom_n, e_mom_s);
+        $fclose(efd);
+        // lane H's jump detector at the end of that run: T 40 N 0, and T 0 N 15
+        $sformat(fname, "%0s/book/lane_jump_H.txt", vec_dir);
+        efd = $fopen(fname, "r");
+        if (efd == 0) begin $display("FAIL cannot open %0s", fname); $display("TEST FAILED"); $finish; end
+        for (i = 0; i < 2; i = i + 1) r = $fscanf(efd, "%h %h %h", e_jmp_s[i], e_jmp_c[i], e_jmp_n[i]);
         $fclose(efd);
 
         // ---- M1 ----
@@ -283,7 +295,9 @@ module tb_market_regs;
             while (l == 1 && v[30]) rd(LANE(l) + 32'h10, v);     // lane M: wait for the last slope to finish
             if (l == 0) begin if (v !== {e_ema_v[0], 2'b0, 4'd3, e_ema_a[24:0]}) begin $display("  IND %h, want valid %0d avg %h", v, e_ema_v, e_ema_a); fail("M3 lane L IND not the Python EMA"); end end
             else if (l == 1) begin if (v !== {e_mom_v[0], 1'b0, e_mom_n[4:0], e_mom_s[24:0]}) begin $display("  IND %h, want valid %0d count %0d slope %h", v, e_mom_v, e_mom_n, e_mom_s); fail("M3 lane M IND not the Python slope"); end end
-            else if (v !== 0) fail("M3 lane H IND not 0");
+            else if (v !== {e_jmp_c[0] != 0, 3'b0, e_jmp_n[0][7:0], e_jmp_c[0][3:0], e_jmp_s[0][15:0]}) begin
+                $display("  IND %h", v); fail("M3 lane H IND not the Python jump state");
+            end
             rd(LANE(l) + 32'h24, v); if (v !== last_chg[l]) fail("M3 TIN not the cycle of the last change");
             for (i = 0; i < DEPTH; i = i + 1) begin
                 wr(LANE(l) + 32'h18, i);         rd(LANE(l) + 32'h18, v);
@@ -429,13 +443,38 @@ module tb_market_regs;
         rd(LANE(1) + 32'h10, v);
         while (v[30]) rd(LANE(1) + 32'h10, v);                 // wait for the last slope to finish
         if (v !== {e_mom_v[0], 1'b0, e_mom_n[4:0], e_mom_s[24:0]}) begin $display("  lane M IND %h", v); fail("M9 lane M slope: 2nd run / IND write"); end
-        rd(LANE(2) + 32'h10, v); if (v !== 0) fail("M9 lane H's IND not 0");
+        rd(LANE(2) + 32'h10, v);
+        if (v !== {e_jmp_c[0] != 0, 3'b0, e_jmp_n[0][7:0], e_jmp_c[0][3:0], e_jmp_s[0][15:0]}) fail("M9 lane H's jump state, 2nd run");
         wr(LANE(1) + 32'h20, 6);                             // CFG empties lane M's history
         rd(LANE(1) + 32'h10, v); if (v !== 0) fail("M9 CFG did not empty lane M's history");
         wr(FEED + 4, 0); wr(FEED + 0, 1);                    // START empties it, k stays
         rd(LANE(0) + 32'h10, v);
         if (v[31] !== 1'b0 || v[24:0] !== 0) fail("M9 START did not empty the EMA");
         if (v[28:25] !== 4'd5) fail("M9 START changed k");
+
+        // ---- M10: lane H's jump detector and its block (Step 21) ----
+        owner_done = 3'b110;
+        wr(LANE(2) + 32'h10, {12'b0, 4'd15, 16'd0});           // T 0, N 15
+        wr(FEED + 4, 1024); wr(FEED + 0, 1);
+        v = 0;
+        while (!v[1]) rd(FEED + 8, v);
+        rd(LANE(2) + 32'h10, v);
+        if (v !== {1'b1, 3'b0, e_jmp_n[1][7:0], e_jmp_c[1][3:0], e_jmp_s[1][15:0]}) begin
+            $display("  IND %h, want step %h cool %h count %h", v, e_jmp_s[1], e_jmp_c[1], e_jmp_n[1]);
+            fail("M10 lane H's jump state with T 0, N 15");
+        end
+        rd(LANE(2) + 32'h3C, w);
+        n_stamp_out = 0;
+        wr(LANE(2) + 32'h3C, (w == 1) ? 2 : 1);
+        rd(LANE(2) + 32'h3C, v); if (v !== w) fail("M10 a decision while cooling was taken");
+        wr(LANE(2) + 32'h10, {12'b0, 4'd0, 16'd40});           // N 0 now: the running cool-down stays
+        wr(LANE(2) + 32'h3C, (w == 1) ? 2 : 1);
+        rd(LANE(2) + 32'h3C, v); if (v !== w) fail("M10 changing N ended the cool-down");
+        rd(LANE(2) + 32'h10, v); if (v[31] !== 1'b1) fail("M10 not cooling after the N write");
+        wr(LANE(2) + 32'h20, 9);                               // CFG: emptied, cool-down over
+        rd(LANE(2) + 32'h10, v); if (v !== 0) fail("M10 CFG did not empty lane H's detector");
+        wr(LANE(2) + 32'h3C, (w == 1) ? 2 : 1);
+        rd(LANE(2) + 32'h3C, v); if (v !== ((w == 1) ? 2 : 1)) fail("M10 a decision after the cool-down was ignored");
 
         $display("%0d errors", errors);
         if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table, ownership, KILL, EMA");
