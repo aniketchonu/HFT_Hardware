@@ -23,7 +23,11 @@
 //                     writing it doesn't empty the book).
 //                     lane M (Step 20, rtl/lanes/mom_unit.v): (R) [24:0] slope of the
 //                     last 16 prices (signed), [29:25] prices in the history, [30] busy,
-//                     [31] a slope has finished. Lane H: reads 0 (Phase 2)
+//                     [31] a slope has finished.
+//                     lane H (Step 21, rtl/lanes/jump_unit.v): (R) [15:0] last price step,
+//                     [19:16] cool-down left, [27:20] jumps seen, [31] cooling: lane H's
+//                     SIGNAL writes are ignored; (W) [15:0] jump threshold T, [19:16]
+//                     cool-down N (T 40, N 0 after reset; writing doesn't empty the book)
 //     +14 LAST   (R)  price of the last trade of the lane's stock
 //     +18 LEVEL  (W)  [8] side, [4:0] level -> (R) [15:0] price, [31:16] qty of that level
 //     +1C CNT    (R)  [15:0] overflow, [31:16] missing
@@ -139,6 +143,12 @@ module market_regs #(
         .bid(bbp[31:16]), .ask(bap[31:16]),
         .slope(mom_slope), .count(mom_count), .busy(mom_busy), .valid(mom_valid));
 
+    // lane H's jump detector outputs (the unit is below, after the lane ports)
+    wire [15:0] jmp_t, jmp_step;
+    wire [3:0]  jmp_n, jmp_cool;
+    wire [7:0]  jmp_count;
+    wire        jmp_cooling;
+
     // ---------------- the three lane register blocks ----------------
     reg  [5:0]  signal;                 // 2 bits per lane
     reg  [95:0] t_in, t_out;            // 32 bits per lane
@@ -164,6 +174,7 @@ module market_regs #(
             assign cfg_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_CFG);
             assign lvl_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_LEVEL);
             assign sig_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_SIGNAL) && !kill &&
+                                    !(g == 2 && jmp_cooling) &&       // lane H cooling down after a jump
                                     (p_wdata[32*g +: 32] == 32'd1 || p_wdata[32*g +: 32] == 32'd2);
             assign status_read[g] = p_hit[g] && p_ren && p_stb && (p_a[7:0] == O_STATUS);
             assign ind_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_IND);
@@ -177,7 +188,8 @@ module market_regs #(
                     O_ASK:    r = {16'b0, bap[16*g +: 16]};
                     O_DEPTH:  r = {baq[16*g +: 16], bbq[16*g +: 16]};
                     O_IND:    r = (g == 0) ? {ema_valid, 2'b0, ema_k, ema_avg} :
-                                  (g == 1) ? {mom_valid, mom_busy, mom_count, mom_slope} : 32'h0;
+                                  (g == 1) ? {mom_valid, mom_busy, mom_count, mom_slope} :
+                                             {jmp_cooling, 3'b0, jmp_count, jmp_cool, jmp_step};
                     O_LAST:   r = {16'b0, last[16*g +: 16]};
                     O_LEVEL:  r = {rd_qty[16*g +: 16], rd_px[16*g +: 16]};
                     O_CNT:    r = {miss[16*g +: 16], ovf[16*g +: 16]};
@@ -191,6 +203,13 @@ module market_regs #(
             assign l_rdata[32*g +: 32] = p_hit[g] ? r : 32'h0;
         end
     endgenerate
+
+    // ---------------- lane H's jump detector (Step 21) ----------------
+    jump_unit u_jump (
+        .clk(clk), .rst(rst), .clear(book_clear[2]), .upd(updated[2]),
+        .bid(bbp[47:32]), .ask(bap[47:32]),
+        .cfg_wr(ind_wr[2]), .cfg_t(p_wdata[64 +: 16]), .cfg_n(p_wdata[80 +: 4]),
+        .t(jmp_t), .n(jmp_n), .step(jmp_step), .cool(jmp_cool), .count(jmp_count), .cooling(jmp_cooling));
 
     integer l;
     always @(posedge clk) begin
