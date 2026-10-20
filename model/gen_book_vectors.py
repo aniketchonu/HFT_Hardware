@@ -19,6 +19,7 @@ Writes tb/vectors/book/:
     lane_exp_<L|M|H>.txt the same for the lanes of tb_market_regs (Step 18): stock 3 in lane L,
                          6 in lane M, 9 in lane H, each book at its lane's depth (16 / 8 / 4),
                          written with 16 levels per side (past a lane's depth: 0 0)
+    lane_ema_L.txt       lane L's EMA at the end of that run (Step 19, k 3): "valid avg" (hex)
 Same seed -> same files on every machine. Needs tb/vectors/feed_test (made by
 model/gen_feed_vectors.py, which this script runs first if it's missing).
 """
@@ -31,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from book_model import ADD, CANCEL, TRADE, Book            # noqa: E402
 from feed_model import run_feed                            # noqa: E402
 import hw_defs as H                                        # noqa: E402
+from ema_model import K_RESET, ema_step                    # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/book"
@@ -100,11 +102,16 @@ def main():
     # the three lanes at their own depths (tb_market_regs)
     for name, sym, depth in (("L", 3, H.LANE_L_DEPTH), ("M", 6, H.LANE_M_DEPTH), ("H", 9, H.LANE_H_DEPTH)):
         b = Book(depth=depth, sym=sym)
+        avg, valid = 0, False
         with open(OUT / f"lane_exp_{name}.txt", "w", newline="\n") as f:
             f.write(f"{len(fed)} {sum(1 for _, m in fed if m.symbol == sym)}\n")
             for _, m in fed:
-                b.apply(m.mtype, m.side, m.symbol, m.price, m.qty)
+                if b.apply(m.mtype, m.side, m.symbol, m.price, m.qty):
+                    bp, _, ap, _ = b.best()
+                    avg, valid = ema_step(avg, valid, bp, ap, K_RESET)
                 f.write(b.snapshot_line(pad=H.BOOK_MAX_DEPTH) + "\n")
+        if name == "L":
+            (OUT / "lane_ema_L.txt").write_text(f"{int(valid):x} {avg:07x}\n")
         print(f"lane {name} (stock {sym}, depth {depth}): {len(b.bids)} bid / {len(b.asks)} ask levels, "
               f"overflow {b.overflow}, missing {b.missing}")
 
