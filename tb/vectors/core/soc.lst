@@ -1,8 +1,9 @@
-soc_echo 1494
-market_probe 5912
-cycle_read 424
-smoke 35124
-board_check 65184
-benchmarks 78034
-book_demo 58026
-lanes_check 52210
+soc_echo 1494 1
+market_probe 5912 1
+cycle_read 424 1
+smoke 35124 1
+board_check 65184 1
+benchmarks 78034 1
+book_demo 58026 1
+lanes_check 52210 1
+tri_hello 15216 7
