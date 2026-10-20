@@ -228,6 +228,47 @@ The build sees the `m/` and `h/` folders in `tb/vectors/core/tri_hello/` and put
 cores in the chip (8 block RAMs each). Each core's text is compared on its own; the order
 the cores' lines come out in depends on the UART speed, so that is not compared.
 
+## Three lanes trading (Step 16)
+
+`sw/programs/lane_demo` runs on all three cores, each trading its own lane at the same
+time: stock 3 in lane L (mean reversion), 6 in lane M (momentum), 9 in lane H (wide
+spread, cool down after a jump). Cores M and H tell core L they're ready, core L starts
+the feed, and at the end each core checks its own book against Python and core L prints
+the totals. What the model says the board prints (each core's text, without the tags):
+
+```
+L: core L: lane L, stock 3, mean reversion (EMA)
+L: saw 19 book changes, made 4 decisions (4 buy, 0 sell), position 4
+L: book change -> decision: min 47, max 75, total 225 cycles
+L: book: 7 bid / 7 ask levels, best 17473 x 88 / 17474 x 307, last trade 17472
+L: feed done: 1024 messages, 726 of other stocks ignored, 20 bad checksums dropped
+L: all lanes: 15 decisions (13 buy, 2 sell); positions L 4, M 4, H 3
+L: all lanes: book change -> decision 39..138 cycles, total 1098
+L: lane demo: PASS (3 books = Python model)
+L: core L: PASS
+M: core M: lane M, stock 6, momentum (slope of 8)
+M: saw 16 book changes, made 4 decisions (4 buy, 0 sell), position 4
+M: book change -> decision: min 128, max 138, total 529 cycles
+M: book: 8 bid / 7 ask levels, best 3011 x 187 / 3024 x 394, last trade 3014
+M: core M: PASS
+H: core H: lane H, stock 9, wide spread, cool down after a jump
+H: saw 19 book changes, made 7 decisions (5 buy, 2 sell), position 3
+H: jumps seen: 2
+H: book change -> decision: min 39, max 63, total 344 cycles
+H: book: 6 bid / 7 ask levels, best 10400 x 213 / 10710 x 65, last trade 10710
+H: core H: PASS
+```
+
+```
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/build_board.tcl -tclargs lane_demo"
+cmd.exe /c "$(wslpath -w "$V") -mode batch -source scripts/program_board.tcl -tclargs lane_demo"
+python.exe scripts/board_check.py --port COM10 --prog lane_demo --runs 2
+```
+
+With its own core, each lane now sees 16 to 19 of its book's changes (one core going
+round three lanes saw 7 each, `lanes_check`). Lane M's slope costs about 130 cycles
+per decision in software; that is what the MAC unit of a later phase is for.
+
 ## One core, three lanes (Step 13)
 
 `sw/programs/lanes_check` sends stock 3 to lane L, 6 to lane M and 9 to lane H, plays the
