@@ -1,84 +1,135 @@
 // ============================================================================
-// hft_soc.v - the core with its memories and MMIO devices (HFT Steps 6, 10, 13)
+// hft_soc.v - the whole system: three cores, their memories, devices and the
+//             trading hardware (HFT Steps 6, 10, 13; three cores since Step 15)
 //
-//   RISCV_CPU  --imem-->  imem_bram (16 KB program)
-//              --dmem-->  dmem_bram (16 KB data)
-//              --mmio-->  mmio_devices (UART, cycle counter, SYS)
-//                    \-->  market_regs  (feed unit, class table, lanes L / M / H with
-//                                        their order books; Steps 10, 13)
+//   core L (0) --imem/dmem--> own I-BRAM + D-BRAM (16 KB each)
+//   core M (1)    "                  "
+//   core H (2)    "                  "
+//   each core's MMIO bus --> its own mmio_devices (UART register, cycle counter, SYS)
+//                       \--> market_regs  (feed, class table, lanes; core i uses lane i)
+//                       \--> mailbox3     (messages between cores, KILL)
+//                       \--> shared_ram   (1 KB, through the 3-way arbiter)
+//   the three UART registers --> uart_merger --> one UART (whole lines, "L: " / "M: " / "H: ")
 //
-// The MMIO read data is the OR of both: each one answers 0 for addresses it
-// doesn't own. Lane L's time stamps (book updated / decision) go to the cycle
-// counter's TIN / TOUT registers; each lane also keeps its own TIN / TOUT, taken
-// from the cycle counter.
+// Each core's MMIO read data is the OR of all of these (each answers 0 for
+// addresses it doesn't own). A core waits (ext_freeze) only when the shared RAM's
+// arbiter gives the cycle to another core, or when ext_freeze (outside) says so.
 //
-// This is everything except the board-specific parts (clock divider, reset
-// button synchroniser, pins), which live in the board top level. Simulation
-// testbenches instantiate this module directly.
+// core_on[i] = 0 holds core i in reset (no program for it): it counts as finished,
+// so core L may use its lane (one-core programs). Phase 0 programs run on core L
+// alone this way. Its devices still run (its counter counts from reset).
 //
-// Parameters: IMEM_INIT / DMEM_INIT  $readmemh files for the two memories
-//             FEED_INIT              $readmemh file for the feed memory (market messages)
-//             CLKS_PER_BIT           UART speed (434 = 115200 baud at 50 MHz)
+// Lane i's time stamps (book changed / decision) go to core i's cycle counter
+// (TIN / TOUT), and the lane's own TIN / TOUT registers use core i's counter too.
+//
+// Parameters: IMEM_INIT_L/M/H, DMEM_INIT_L/M/H  $readmemh files for each core's memories
+//             FEED_INIT     the feed memory (market messages)
+//             CLKS_PER_BIT  UART speed (434 = 115200 baud at 50 MHz)
+//             IDLE_FLUSH    cycles before a line without '\n' is sent anyway
 // Test: tb/top/tb_soc.v
 // ============================================================================
 `timescale 1ns/1ps
 
 module hft_soc #(
-    parameter IMEM_INIT    = "",
-    parameter DMEM_INIT    = "",
+    parameter IMEM_INIT_L  = "",
+    parameter DMEM_INIT_L  = "",
+    parameter IMEM_INIT_M  = "",
+    parameter DMEM_INIT_M  = "",
+    parameter IMEM_INIT_H  = "",
+    parameter DMEM_INIT_H  = "",
     parameter FEED_INIT    = "",
-    parameter CLKS_PER_BIT = 434
+    parameter CLKS_PER_BIT = 434,
+    parameter IDLE_FLUSH   = 1024
 ) (
     input  wire        clk,
     input  wire        rst_n,           // active low, synchronous to clk
+    input  wire [2:0]  core_on,         // which cores run (the others are held in reset)
     output wire        uart_txd,
     input  wire        uart_rxd,
-    input  wire        ext_freeze,      // tied 0 on the board (Phase 1: arbiter)
-    input  wire        stamp_in,        // extra time stamps from outside (tied 0 on the board)
-    input  wire        stamp_out,
-    output wire        exit_valid,
-    output wire [31:0] exit_code,
-    output wire [63:0] cycle_count,
-    output wire [31:0] pc               // fetch address, for LEDs / debugging
+    input  wire        ext_freeze,      // extra freeze for all cores (tied 0 on the board)
+    output wire [2:0]  exited,          // core i wrote SYS_EXIT (or is off)
+    output wire [2:0]  exit_valid,      // 1-cycle pulse per core on SYS_EXIT
+    output wire [95:0] exit_code,       // 32 bits per core
+    output wire [63:0] cycle_count,     // core L's counter
+    output wire [31:0] pc               // core L's fetch address
 );
-    wire [31:0] imem_raddr, imem_rdata;
-    wire [31:0] dmem_raddr, dmem_addr, dmem_wdata, dmem_rdata;
-    wire [3:0]  dmem_wstrb;
-    wire        dmem_we, dmem_re;
-    wire        mmio_en, mmio_wen, mmio_ren, mmio_rd_strobe;
-    wire [31:0] mmio_addr, mmio_wdata, mmio_rdata, dev_rdata, mkt_rdata;
-    wire        mkt_hit, mkt_stamp_in, mkt_stamp_out;
-    wire        freeze;
+    // ---------------- per-core buses ----------------
+    wire [95:0] imem_raddr, imem_rdata, dmem_raddr, dmem_addr, dmem_wdata, dmem_rdata;
+    wire [95:0] mmio_addr, mmio_wdata, mmio_rdata;
+    wire [11:0] dmem_wstrb;
+    wire [2:0]  dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, mmio_strobe, mmio_req, freeze;
+    wire [95:0] dev_rdata, mkt_rdata, mb_rdata, sh_rdata, cycle_lo;
+    wire [2:0]  mkt_hit, mb_hit, sh_hit, sh_wait, st_in, st_out, dev_exited;
+    wire [2:0]  tx_valid, tx_full, tx_idle;
+    wire [23:0] tx_byte;
+    wire [191:0] cycles;
+    wire        rx_got, kill;
+    wire [7:0]  rx_data;
 
-    RISCV_CPU cpu (
-        .clk(clk), .rst_n(rst_n),
-        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
-        .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),
-        .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
-        .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
-        .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rdata),
-        .mmio_rd_strobe(mmio_rd_strobe),
-        .ext_freeze(ext_freeze), .freeze(freeze));
+    assign exited = dev_exited | ~core_on;
 
-    imem_bram #(.INIT_FILE(IMEM_INIT)) u_imem (.clk(clk), .raddr(imem_raddr), .rdata(imem_rdata));
+    genvar g;
+    generate
+        for (g = 0; g < 3; g = g + 1) begin : c
+            wire core_rst_n = rst_n && core_on[g];
 
-    dmem_bram #(.INIT_FILE(DMEM_INIT)) u_dmem (.clk(clk), .raddr(dmem_raddr), .rdata(dmem_rdata),
-        .we(dmem_we), .waddr(dmem_addr), .wdata(dmem_wdata), .wstrb(dmem_wstrb));
+            RISCV_CPU cpu (
+                .clk(clk), .rst_n(core_rst_n),
+                .imem_raddr(imem_raddr[32*g +: 32]), .imem_rdata(imem_rdata[32*g +: 32]),
+                .dmem_raddr(dmem_raddr[32*g +: 32]), .dmem_addr(dmem_addr[32*g +: 32]),
+                .dmem_wdata(dmem_wdata[32*g +: 32]), .dmem_wstrb(dmem_wstrb[4*g +: 4]),
+                .dmem_we(dmem_we[g]), .dmem_re(dmem_re[g]), .dmem_rdata(dmem_rdata[32*g +: 32]),
+                .mmio_en(mmio_en[g]), .mmio_wen(mmio_wen[g]), .mmio_ren(mmio_ren[g]),
+                .mmio_addr(mmio_addr[32*g +: 32]), .mmio_wdata(mmio_wdata[32*g +: 32]),
+                .mmio_rd_data(mmio_rdata[32*g +: 32]), .mmio_rd_strobe(mmio_strobe[g]), .mmio_req(mmio_req[g]),
+                .ext_freeze(sh_wait[g] || ext_freeze), .freeze(freeze[g]));
 
-    mmio_devices #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_mmio (
-        .clk(clk), .rst(!rst_n),
-        .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_rd_strobe),
-        .addr(mmio_addr), .wdata(mmio_wdata), .rdata(dev_rdata),
-        .uart_txd(uart_txd), .uart_rxd(uart_rxd),
-        .stamp_in(stamp_in || mkt_stamp_in), .stamp_out(stamp_out || mkt_stamp_out),
-        .exit_valid(exit_valid), .exit_code(exit_code), .cycle_count(cycle_count));
+            imem_bram #(.INIT_FILE(g == 0 ? IMEM_INIT_L : g == 1 ? IMEM_INIT_M : IMEM_INIT_H)) u_imem (
+                .clk(clk), .raddr(imem_raddr[32*g +: 32]), .rdata(imem_rdata[32*g +: 32]));
+            dmem_bram #(.INIT_FILE(g == 0 ? DMEM_INIT_L : g == 1 ? DMEM_INIT_M : DMEM_INIT_H)) u_dmem (
+                .clk(clk), .raddr(dmem_raddr[32*g +: 32]), .rdata(dmem_rdata[32*g +: 32]),
+                .we(dmem_we[g]), .waddr(dmem_addr[32*g +: 32]), .wdata(dmem_wdata[32*g +: 32]),
+                .wstrb(dmem_wstrb[4*g +: 4]));
+
+            // the devices run even when the core is off: its cycle counter keeps
+            // counting, so its lane's time stamps stay useful to core L
+            mmio_devices #(.CORE_ID(g)) u_dev (
+                .clk(clk), .rst(!rst_n),
+                .en(mmio_en[g]), .wen(mmio_wen[g]), .ren(mmio_ren[g]), .rd_strobe(mmio_strobe[g]),
+                .addr(mmio_addr[32*g +: 32]), .wdata(mmio_wdata[32*g +: 32]), .rdata(dev_rdata[32*g +: 32]),
+                .tx_valid(tx_valid[g]), .tx_byte(tx_byte[8*g +: 8]), .tx_full(tx_full[g]), .tx_idle(tx_idle[g]),
+                .rx_got(g == 0 ? rx_got : 1'b0), .rx_data(rx_data),
+                .stamp_in(st_in[g]), .stamp_out(st_out[g]),
+                .exit_valid(exit_valid[g]), .exit_code(exit_code[32*g +: 32]), .exited(dev_exited[g]),
+                .cycle_count(cycles[64*g +: 64]));
+
+            assign cycle_lo[32*g +: 32] = cycles[64*g +: 32];
+            assign mmio_rdata[32*g +: 32] = dev_rdata[32*g +: 32] | mkt_rdata[32*g +: 32]
+                                          | mb_rdata[32*g +: 32] | sh_rdata[32*g +: 32];
+        end
+    endgenerate
 
     market_regs #(.FEED_INIT(FEED_INIT)) u_market (
         .clk(clk), .rst(!rst_n),
-        .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_rd_strobe),
+        .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_strobe),
         .addr(mmio_addr), .wdata(mmio_wdata), .rdata(mkt_rdata), .hit(mkt_hit),
-        .cycle(cycle_count[31:0]), .stamp_in(mkt_stamp_in), .stamp_out(mkt_stamp_out));
+        .owner_done(exited), .kill(kill), .cycle(cycle_lo), .stamp_in(st_in), .stamp_out(st_out));
 
-    assign mmio_rdata = dev_rdata | mkt_rdata;
-    assign pc = imem_raddr;
+    mailbox3 u_mbox (
+        .clk(clk), .rst(!rst_n),
+        .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_strobe),
+        .addr(mmio_addr), .wdata(mmio_wdata), .rdata(mb_rdata), .hit(mb_hit), .kill(kill));
+
+    shared_ram u_shared (
+        .clk(clk), .rst(!rst_n),
+        .en(mmio_en), .req(mmio_req), .wen(mmio_wen), .addr(mmio_addr), .wdata(mmio_wdata),
+        .rdata(sh_rdata), .hit(sh_hit), .freeze(sh_wait));
+
+    uart_merger #(.CLKS_PER_BIT(CLKS_PER_BIT), .IDLE_FLUSH(IDLE_FLUSH)) u_uart (
+        .clk(clk), .rst(!rst_n),
+        .tx_valid(tx_valid), .tx_byte(tx_byte), .tx_full(tx_full), .tx_idle(tx_idle),
+        .uart_txd(uart_txd), .uart_rxd(uart_rxd), .rx_got(rx_got), .rx_data(rx_data));
+
+    assign cycle_count = cycles[63:0];
+    assign pc = imem_raddr[31:0];
 endmodule
