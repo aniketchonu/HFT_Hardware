@@ -17,7 +17,10 @@
 //                     clears it), [15:8] bid levels in use, [23:16] ask levels in use
 //     +04 BID    (R)  best bid price          +08 ASK (R)  best ask price
 //     +0C DEPTH  (R)  [15:0] best bid qty, [31:16] best ask qty
-//     +10 IND    (R)  0 (indicator, Phase 2)
+//     +10 IND    lane L (Step 19, rtl/lanes/ema_unit.v): (R) [24:0] running average of
+//                     (bid + ask) x 256, [28:25] k, [31] 1 = the average has a value;
+//                     (W) [3:0] k, how slowly the average follows (3 after reset;
+//                     writing it doesn't empty the book). Lanes M / H: reads 0 (Phase 2)
 //     +14 LAST   (R)  price of the last trade of the lane's stock
 //     +18 LEVEL  (W)  [8] side, [4:0] level -> (R) [15:0] price, [31:16] qty of that level
 //     +1C CNT    (R)  [15:0] overflow, [31:16] missing
@@ -116,12 +119,20 @@ module market_regs #(
         .updated(updated), .rd_side(rd_side), .rd_idx(rd_idx), .rd_px(rd_px), .rd_qty(rd_qty),
         .running(m_running), .done(m_done), .feed_status(feed_status));
 
+    // ---------------- lane L's EMA unit (Step 19) ----------------
+    reg  [3:0]  ema_k;                  // IND write [3:0]
+    wire [24:0] ema_avg;
+    wire        ema_valid;
+    ema_unit u_ema (
+        .clk(clk), .rst(rst), .clear(book_clear[0]), .k(ema_k), .upd(updated[0]),
+        .bid(bbp[15:0]), .ask(bap[15:0]), .avg(ema_avg), .valid(ema_valid));
+
     // ---------------- the three lane register blocks ----------------
     reg  [5:0]  signal;                 // 2 bits per lane
     reg  [95:0] t_in, t_out;            // 32 bits per lane
     reg  [2:0]  changed;
     wire [2:0]  use_l;                  // lane i is driven by core L's bus (borrowed)
-    wire [2:0]  p_hit, cfg_wr, lvl_wr, sig_wr, status_read;
+    wire [2:0]  p_hit, cfg_wr, lvl_wr, sig_wr, status_read, ind_wr;
     wire [95:0] p_wdata, l_rdata;
     wire [23:0] p_off;
 
@@ -143,6 +154,7 @@ module market_regs #(
             assign sig_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_SIGNAL) && !kill &&
                                     (p_wdata[32*g +: 32] == 32'd1 || p_wdata[32*g +: 32] == 32'd2);
             assign status_read[g] = p_hit[g] && p_ren && p_stb && (p_a[7:0] == O_STATUS);
+            assign ind_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_IND);
             assign book_clear[g]  = feed_go || cfg_wr[g];
 
             reg [31:0] r;
@@ -152,7 +164,7 @@ module market_regs #(
                     O_BID:    r = {16'b0, bbp[16*g +: 16]};
                     O_ASK:    r = {16'b0, bap[16*g +: 16]};
                     O_DEPTH:  r = {baq[16*g +: 16], bbq[16*g +: 16]};
-                    O_IND:    r = 32'h0;
+                    O_IND:    r = (g == 0) ? {ema_valid, 2'b0, ema_k, ema_avg} : 32'h0;
                     O_LAST:   r = {16'b0, last[16*g +: 16]};
                     O_LEVEL:  r = {rd_qty[16*g +: 16], rd_px[16*g +: 16]};
                     O_CNT:    r = {miss[16*g +: 16], ovf[16*g +: 16]};
@@ -170,9 +182,10 @@ module market_regs #(
     integer l;
     always @(posedge clk) begin
         if (rst) begin
-            sym <= 15'd0; changed <= 3'b000; rd_side <= 3'b000; rd_idx <= 15'd0;
+            sym <= 15'd0; changed <= 3'b000; rd_side <= 3'b000; rd_idx <= 15'd0; ema_k <= `EMA_K_RESET;
             signal <= 6'd0; t_in <= 96'd0; t_out <= 96'd0;
         end else begin
+            if (ind_wr[0]) ema_k <= p_wdata[3:0];
             for (l = 0; l < 3; l = l + 1) begin
                 if (cfg_wr[l]) sym[5*l +: 5] <= p_wdata[32*l +: 5];
                 if (lvl_wr[l]) begin rd_side[l] <= p_wdata[32*l + 8]; rd_idx[5*l +: 5] <= p_wdata[32*l +: 5]; end
