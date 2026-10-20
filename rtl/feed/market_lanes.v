@@ -11,7 +11,8 @@
 //   are dropped and counted
 // - queues: rtl/periph/sync_fifo.v, 8 messages each
 // - order books: rtl/orderbook/order_book.v, one per lane, each following one stock
-//   (sym_sel). Depths are parameters: 8 / 8 / 8 in Phase 1, 16 / 8 / 4 in Phase 2.
+//   (sym_sel). Depths are parameters: 8 / 8 / 8 in Phase 1, 16 / 8 / 4 since Step 18
+//   (LANE_L/M/H_DEPTH in mmio_map.vh).
 //
 // A lane takes the oldest message of its queue on every edge, unless hold[lane] is
 // 1. Nothing holds a lane in Phase 1 (the books take one message per cycle); the
@@ -44,9 +45,9 @@
 
 module market_lanes #(
     parameter FEED_INIT = "",
-    parameter DEPTH_L   = 8,
-    parameter DEPTH_M   = 8,
-    parameter DEPTH_H   = 8,
+    parameter DEPTH_L   = `LANE_L_DEPTH,   // 16 (Step 18)
+    parameter DEPTH_M   = `LANE_M_DEPTH,   // 8
+    parameter DEPTH_H   = `LANE_H_DEPTH,
     parameter QDEPTH    = 8,            // messages per queue (power of 2)
     parameter QAW       = 3             // log2(QDEPTH)
 ) (
