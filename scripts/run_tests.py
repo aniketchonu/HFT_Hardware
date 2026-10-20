@@ -54,12 +54,14 @@ SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs
            "rtl/periph/uart_merger.v", "rtl/mmio/mailbox3.v", "rtl/mem/shared_ram.v", "rtl/mem/arbiter3.v",
            "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v",
            "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v",
-           "rtl/feed/classifier.v", "rtl/feed/dispatcher.v", "rtl/feed/market_lanes.v", "rtl/lanes/ema_unit.v", "rtl/lanes/mom_unit.v"]
+           "rtl/feed/classifier.v", "rtl/feed/dispatcher.v", "rtl/feed/market_lanes.v", "rtl/lanes/ema_unit.v", "rtl/lanes/mom_unit.v",
+           "rtl/lanes/jump_unit.v"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 LANES_VECTORS = [PY, "model/gen_lanes_vectors.py"]
 EMA_VECTORS = [PY, "model/gen_ema_vectors.py"]
 MOM_VECTORS = [PY, "model/gen_mom_vectors.py"]
+JUMP_VECTORS = [PY, "model/gen_jump_vectors.py"]
 TRI_VECTORS = [PY, "model/gen_tri_vectors.py"]
 
 TESTS = [
@@ -163,6 +165,13 @@ TESTS = [
      "about": "lane M's history + slope unit vs Python on 30000 edges: filling up, rise / fall / flat, widest prices, restarts, clears",
      "pre": [MOM_VECTORS],
      "tb": "tb/lanes/tb_mom_unit.v", "src": ["rtl/lanes/mom_unit.v"]},
+    {"name": "py_jump_model",
+     "about": "lane H's jump detector model: first price, step T / T + 1, cool-down count-down and restart, widest step, count at 255, IND layout, the SIGNAL block in the market model",
+     "cmd": [PY, "model/tests/test_jump_model.py"]},
+    {"name": "jump_unit",
+     "about": "lane H's jump detector vs Python on 30000 edges: jumps, cool-downs, T / N writes, widest step, count at 255, clears",
+     "pre": [JUMP_VECTORS],
+     "tb": "tb/lanes/tb_jump_unit.v", "src": ["rtl/lanes/jump_unit.v"]},
     {"name": "py_market_model",
      "about": "cycle-exact market model (used by the ISS): 3 lanes, class table, when books/STATUS/done/drops/TIN appear; stop, restart, CFG",
      "cmd": [PY, "model/tests/test_market_model.py"]},
@@ -179,7 +188,7 @@ TESTS = [
      "about": "feed, class table, 3 lanes on the MMIO bus: decode, CFG/LEVEL/SIGNAL/TOUT per lane, whole run vs Python, STATUS bit0, START/CFG",
      "pre": [FEED_VECTORS, BOOK_VECTORS],
      "tb": "tb/mmio/tb_market_regs.v",
-     "src": ["rtl/mmio/market_regs.v", "rtl/lanes/ema_unit.v", "rtl/lanes/mom_unit.v", "rtl/feed/market_lanes.v", "rtl/feed/classifier.v", "rtl/feed/dispatcher.v",
+     "src": ["rtl/mmio/market_regs.v", "rtl/lanes/ema_unit.v", "rtl/lanes/mom_unit.v", "rtl/lanes/jump_unit.v", "rtl/feed/market_lanes.v", "rtl/feed/classifier.v", "rtl/feed/dispatcher.v",
              "rtl/periph/sync_fifo.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v", "rtl/feed/msg_parser.v",
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "div_unit",
