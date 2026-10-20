@@ -159,7 +159,8 @@ python scripts/board_check.py --port COM5 --prog book_demo --runs 2
 
 The build also bakes the demo feed (`tb/vectors/core/book_demo/feed.hex`) into the feed
 memory; the summary's BRAM line must say OK (8 x RAMB36 for the core's memories plus
-the feed memory). It should print (726 bytes, the same in both runs):
+the feed memory). It should print (1,030 bytes since Step 18, when lane L's book became 16 levels
+deep and the table got 16 rows; 726 bytes before; the same in both runs):
 
 ```
 HFT book demo: stock 3, 1024 messages from the feed memory
@@ -268,28 +269,29 @@ the cores' lines come out in depends on the UART speed, so that is not compared.
 time: stock 3 in lane L (mean reversion), 6 in lane M (momentum), 9 in lane H (wide
 spread, cool down after a jump). Cores M and H tell core L they're ready, core L starts
 the feed, and at the end each core checks its own book against Python and core L prints
-the totals. What the model says the board prints (each core's text, without the tags):
+the totals. What the model says the board prints since Step 18 (lane H's book is 4 levels deep now, so
+its numbers changed; each core's text, without the tags):
 
 ```
 L: core L: lane L, stock 3, mean reversion (EMA)
 L: saw 19 book changes, made 4 decisions (4 buy, 0 sell), position 4
-L: book change -> decision: min 47, max 75, total 225 cycles
+L: book change -> decision: min 44, max 64, total 210 cycles
 L: book: 7 bid / 7 ask levels, best 17473 x 88 / 17474 x 307, last trade 17472
 L: feed done: 1024 messages, 726 of other stocks ignored, 20 bad checksums dropped
-L: all lanes: 15 decisions (13 buy, 2 sell); positions L 4, M 4, H 3
-L: all lanes: book change -> decision 39..138 cycles, total 1098
+L: all lanes: 13 decisions (11 buy, 2 sell); positions L 4, M 4, H 1
+L: all lanes: book change -> decision 44..134 cycles, total 991
 L: lane demo: PASS (3 books = Python model)
 L: core L: PASS
 M: core M: lane M, stock 6, momentum (slope of 8)
 M: saw 16 book changes, made 4 decisions (4 buy, 0 sell), position 4
-M: book change -> decision: min 128, max 138, total 529 cycles
+M: book change -> decision: min 128, max 134, total 524 cycles
 M: book: 8 bid / 7 ask levels, best 3011 x 187 / 3024 x 394, last trade 3014
 M: core M: PASS
 H: core H: lane H, stock 9, wide spread, cool down after a jump
-H: saw 19 book changes, made 7 decisions (5 buy, 2 sell), position 3
-H: jumps seen: 2
-H: book change -> decision: min 39, max 63, total 344 cycles
-H: book: 6 bid / 7 ask levels, best 10400 x 213 / 10710 x 65, last trade 10710
+H: saw 22 book changes, made 5 decisions (3 buy, 2 sell), position 1
+H: jumps seen: 3
+H: book change -> decision: min 45, max 62, total 257 cycles
+H: book: 4 bid / 4 ask levels, best 10400 x 213 / 10710 x 65, last trade 10710
 H: core H: PASS
 ```
 
