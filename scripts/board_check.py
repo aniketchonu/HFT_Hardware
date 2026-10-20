@@ -7,6 +7,7 @@ cores since Step 15).
     python scripts/board_check.py --port COM5          # run the check (board_check program)
     python scripts/board_check.py --port COM5 --prog benchmarks --runs 2
     python scripts/board_check.py --port COM5 --prog tri_hello       # all three cores
+    python scripts/board_check.py --port COM5 --prog lane_demo --runs 2   # three lanes trading
     python scripts/board_check.py --dry-run            # just print what the board should say
     python scripts/board_check.py --selftest           # test this script with a pretend board
 
@@ -334,6 +335,20 @@ def selftest():
         ok, _, _ = run_check(board, "tri_hello", texts, rx, wait, press_prompt=False, timeout=0.5, quiet_s=0.3)
         print(f"{'ok  ' if not ok else 'FAIL'} tri_hello, core H silent: check said {'pass' if ok else 'fail'}")
         errors += ok
+    # the three-lane demo (Step 16), two runs: a latency digit wrong in one core's text
+    if (VEC / "lane_demo" / "h" / "exp_mmio.txt").exists():
+        texts, rx, wait = expected("lane_demo")
+        dig = texts[1].index(b" cycles") - 1           # core M: last digit of its latency total
+        cases = [("2 runs, both right", [None, None], True),
+                 ("2 runs, core M's latency wrong in run 2", [None, (1, dig)], False),
+                 ("2 runs, core L's summary wrong in run 1", [(0, len(texts[0]) - 3), None], False)]
+        for name, corrupt, want in cases:
+            boards = [FakeBoard(texts, rx, wait, c) for c in corrupt]
+            ok, _ = run_all(lambda k: boards[k], "lane_demo", texts, rx, wait, runs=2, press_prompt=False,
+                            timeout=0.5, quiet_s=0.3)
+            good = ok == want
+            print(f"{'ok  ' if good else 'FAIL'} lane_demo, {name}: check said {'pass' if ok else 'fail'}")
+            errors += not good
     print("TEST PASSED" if errors == 0 else "TEST FAILED")
     return 1 if errors else 0
 
