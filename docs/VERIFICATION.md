@@ -35,7 +35,8 @@ The golden model says what the answer should be. Hardware is compared against it
 - `book_model.py`: the order book after every message: levels, counts, counters, last trade (Step 9)
 - `market_model.py`: the feed unit + book as the core sees them through MMIO, to the clock cycle; the ISS uses it (Step 10)
 - `lanes_model.py`: the feed split into three lanes (class table, queues, three books), clock edge by clock edge, also when lanes are held and queues fill up (Step 12)
-- `multi_iss.py`: three ISS cores in lockstep sharing one RAM through the arbiter: which core gets it on which cycle, how long each waits (Step 14)
+- `multi_iss.py`: three ISS cores in lockstep sharing one RAM through the arbiter: which core gets it on which cycle, how long each waits (Step 14); since Step 15 also the market, the mailbox and each core's exit, in edge order
+- `mailbox_model.py`: the mailbox and KILL (Step 15)
 - coming: lane models (EMA, momentum slope, jump detector, risk)
 
 The golden models have their own tests too, because a wrong model would make us "fix" correct hardware.
@@ -73,7 +74,9 @@ The golden models have their own tests too, because a wrong model would make us 
 | `imem_bram` | `tb/mem/tb_imem_bram.v` | Instruction BRAM: starts as nops, read takes exactly 1 cycle, output steady while the address is held, low address bits ignored, 5,000 random reads |
 | `dmem_bram` | `tb/mem/tb_dmem_bram.v` | Data BRAM against a model: starts empty, 1-cycle read, all 16 byte-strobe patterns, write + read of the same word on the same edge sees the new data, `we = 0` never writes, 20,000 random cycles |
 | `sync_fifo` | `tb/periph/tb_sync_fifo.v` | FIFO against a model every cycle: full/empty edges, write when full and read when empty ignored, same-edge read+write when full and when empty, reset, 30,000 random cycles |
-| `mmio_devices` | `tb/mmio/tb_mmio_devices.v` | UART: 16-byte TX queue (17 bytes accepted, rest dropped; 100 bytes with polling, none lost), RX byte + status bits, no RX read while the core is frozen, overrun; cycle counter exact to the cycle, HI latch, clear; time stamps; SYS_EXIT pulse; read-only and unmapped addresses |
+| `mmio_devices` | `tb/mmio/tb_mmio_devices.v` | One core's devices (Step 15: one set per core): TX bytes handed to the merger, dropped while its buffer is full, STATUS bits from the merger, 100 bytes the software way while the buffer fills and empties; RX (read clears, not without rd_strobe, overrun); exact cycle counter, HI latch, restart; TIN / TOUT stamps; SYS_EXIT + exited; CORE_ID; read-only and unmapped addresses |
+| `uart_merger` | `tb/periph/tb_uart_merger.v` | Three writers (software-style, waiting while full) with whole lines, lines longer than a buffer, text without '\n' then a pause, empty lines; the pin is decoded: every piece well formed, at most 64 text bytes, '+' exactly after a merger-added break, cores take turns when all are busy, text without '\n' still comes out, each core's text back exactly; RX passes through |
+| `mailbox3` | `tb/mmio/tb_mailbox3.v` | Every read against a model: each core to each other core (right slot, news bit set, read clears it, sending to yourself does nothing), no clear without rd_strobe, a send on the read's edge wins, 20,000 random cycles with all three cores at once, KILL from any core seen by all and kept until reset, address decode |
 | `py_feed_model` | `model/tests/test_feed_model.py` | Feed model rules on hand-worked words (good, bad checksum, reserved type, both, all zeros), order and counters of a run, COUNT cut to 1024, saturating counters, 2,000 random words agree with `msg.py`, the generated vectors agree with the model |
 | `feed_bram` | `tb/feed/tb_feed_bram.v` | Feed memory: 0 at power-up, exactly 1-cycle read, all 1024 words, `re` = 0 holds the output, 5,000 random cycles |
 | `msg_parser` | `tb/feed/tb_msg_parser.v` | Parser: reset, hand-written words without Python, busy book (output holds, nothing taken), flush and clear, 4,000 Python words (good / bad checksum / reserved / junk) with random gaps and a random book against a scoreboard, 1 per cycle with 1-cycle latency, counters stop at 255 / 65,535 |
@@ -87,7 +90,7 @@ The golden models have their own tests too, because a wrong model would make us 
 | `py_multi_iss` | `model/tests/test_multi_iss.py` | The three-core model on hand-worked programs: no shared access = same as one core, two at once (H first, L one cycle later), all three every cycle (H, L, M, ... one access per cycle), a load sees an earlier store, a store with a divide behind it asks 33 cycles later, cycles = alone + cycles waited |
 | `arbiter3` | `tb/mem/tb_arbiter3.v` | The arbiter against a model every cycle: every request pattern, two and three cores asking every cycle (they take turns), 60,000 random cycles, one grant per cycle, never more than 2 waiting cycles in a row, reset |
 | `tri_core` | `tb/top/tb_tri_core.v` | Three real cores, each with its own I-BRAM and D-BRAM, sharing `shared_ram.v`: 13 cases (all three on one word, back-to-back stores from all three, message passing by polling, stores with divides behind them, 8 random) against `multi_iss.py`: each core's exit cycle and number of waiting cycles exact, registers, all three D-BRAMs, the shared RAM; one grant per cycle, no write while frozen, one read strobe per load, never more than 2 waiting cycles |
-| `market_regs` | `tb/mmio/tb_market_regs.v` | Feed, class table and three lanes through the MMIO bus: address decode (feed, classifier, lanes L / M / H are ours, nothing else), per lane CFG / LEVEL / SIGNAL (1/2 kept, TOUT = the cycle of the write, others ignored; only lane L pulses stamp_out), a whole run with stocks 3 / 6 / 9 in lanes L / M / H: every register and level of each lane equal to Python, IGN, one book change per message of the lane's stock, TIN = cycle of the last change; STATUS bit0 per lane (another lane's change or read doesn't touch it, only a strobed read clears it, a change on the read's edge wins); START empties all books, CFG one; class table read / write |
+| `market_regs` | `tb/mmio/tb_market_regs.v` | Feed, class table and three lanes through the MMIO bus: address decode (feed, classifier, lanes L / M / H are ours, nothing else), per lane CFG / LEVEL / SIGNAL (1/2 kept, TOUT = the cycle of the write, others ignored; only lane L pulses stamp_out), a whole run with stocks 3 / 6 / 9 in lanes L / M / H: every register and level of each lane equal to Python, IGN, one book change per message of the lane's stock, TIN = cycle of the last change; STATUS bit0 per lane (another lane's change or read doesn't touch it, only a strobed read clears it, a change on the read's edge wins); START empties all books, CFG one; class table read / write; since Step 15: three ports - core M / H only their own lane and the feed STATUS, core L can't use a running core's lane but can once it has finished, read data only to the asking core, lane i's stamps on core i's counter, KILL blocks decisions |
 | `py_lanes_model` | `model/tests/test_lanes_model.py` | The three-lane model on hand-worked feeds: lane and edge of every message (START + 4 + i), dropped words leave gaps, a full queue makes the feed wait and nothing is lost, a held lane doesn't stop the others until its queue is full, ignored stocks never wait, table bit layout |
 | `classifier` | `tb/feed/tb_classifier.v` | Class table: reset = all ignore, each symbol set alone to L / M / H, 2,000 random writes with read-back and all 32 lookups after each, a write to one word leaves the other alone, reset |
 | `dispatcher` | `tb/feed/tb_dispatcher.v` | Every cycle against a model: each class goes to exactly its queue, waits while that queue is full (the others don't matter), ignore never waits, push data, flush (nothing counted) and clear, 30,000 random cycles, counters stop at 65535 |
@@ -98,7 +101,7 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_smoke` | `tb/core/tb_core.v` + `SUITE=smoke` | the compiled C smoke program, including every DIV/REM corner case |
 | `core_bench` | `tb/core/tb_core.v` + `SUITE=bench` | the 5 C benchmarks (add, sub, sort, fib, xor) and the C library on the core: registers, all of D-BRAM, every UART byte (including the printed cycle counts) and the exact total cycle count (C8) |
 | `py_bench_ref` | `model/tests/test_bench_ref.py` | the Python reference on hand-worked cases; `bench_data.c/.h` up to date; the benchmark program's output (saved program, and a fresh build from the C source if a compiler is there) has exactly Python's answers, all PASS, and a `printf` line identical to Python's `%` formatting |
-| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: core + BRAMs + real UART, counter, SYS, feed unit, order book), watching only the pins: UART text on the TX pin matches the model byte for byte, 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT |
+| `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: three cores + BRAMs + real UART merger, counters, SYS, market, mailbox, shared RAM), watching only the pins: every piece on the TX pin well formed, each core's text put back together matches its model byte for byte; `tri_hello` on all three cores (mailbox ring, shared RAM, a lane each, KILL); the rest on core L alone: 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT |
 | `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once) |
 | `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2 |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
@@ -371,6 +374,28 @@ Mutation check (Step 14), each one fails at least one test:
 | ISS: counter restart ignores a divide right behind the store | core_directed |
 | ISS: market store ignores a divide right behind it | soc |
 
+Mutation check (Step 15), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| merger: '+' never used | uart_merger |
+| merger: no flush of a quiet partial line | uart_merger, soc |
+| merger: always core L first | uart_merger |
+| merger: idle while its piece is still being sent | uart_merger, soc |
+| merger: '' not added | uart_merger |
+| mailbox: a load without rd_strobe clears | mailbox3 |
+| mailbox: the read's clear wins over a send | mailbox3 |
+| mailbox: KILL not kept | mailbox3 |
+| market: core L uses a running core's lane | market_regs, soc |
+| market: cores M/H can't read the feed STATUS | market_regs |
+| market: KILL ignored | market_regs, soc |
+| market: every lane stamps core L's counter | market_regs |
+| devices: CORE_ID always 0 | mmio_devices, soc |
+| devices: a write while full still goes out | mmio_devices |
+| soc: an off core's counter held in reset | soc |
+| model: writes of an edge before its reads | py_multi_iss |
+| model: anybody may use any market register | py_market_model |
+| model: mailbox send to itself kept | py_multi_iss |
 ## Adding a test
 
 1. Write `tb/<area>/tb_<module>.v` following the rules above (copy `tb_uart_loopback.v` as a template).
