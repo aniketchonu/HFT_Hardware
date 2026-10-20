@@ -7,7 +7,7 @@
 
 #define DEMO_SYM       3u
 #define DEMO_COUNT     1024u
-#define BOOK_DEPTH     8u
+#define BOOK_DEPTH     16u
 #define EXP_BID_N      7u
 #define EXP_ASK_N      7u
 #define EXP_OVERFLOW   0u
@@ -17,9 +17,9 @@
 #define EXP_BAD_CHK    20u
 #define EXP_BAD_TYPE   0u
 
-static const uint16_t exp_bid_px[8] = {17473, 17472, 17471, 17470, 17469, 17468, 17467, 0};
-static const uint16_t exp_bid_qty[8] = {88, 44, 42, 564, 496, 426, 80, 0};
-static const uint16_t exp_ask_px[8] = {17474, 17476, 17477, 17478, 17479, 17480, 17481, 0};
-static const uint16_t exp_ask_qty[8] = {307, 163, 179, 940, 1358, 376, 7, 0};
+static const uint16_t exp_bid_px[16] = {17473, 17472, 17471, 17470, 17469, 17468, 17467, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint16_t exp_bid_qty[16] = {88, 44, 42, 564, 496, 426, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint16_t exp_ask_px[16] = {17474, 17476, 17477, 17478, 17479, 17480, 17481, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint16_t exp_ask_qty[16] = {307, 163, 179, 940, 1358, 376, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 #endif
