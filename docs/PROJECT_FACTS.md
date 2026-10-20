@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 15 done: three cores in `hft_soc` (each its own memories, devices and lane), output merger, mailbox + KILL; `tri_hello` runs on all three. 41 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board.
+Last updated: Step 16 done: `lane_demo`, each core trades its own lane with its own strategy (software), all at once, byte for byte against the model. 42 tests pass. Phase 0 (Steps 0-11) is complete and ran on the board; Step 17 (board run of Phase 1) is next.
 
 ---
 
@@ -86,7 +86,7 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 | 13 | lane M and H registers (0xF000_0200 / 0300) and the class table (0xF000_0060) on the bus; still one core, which can read all 3 books | done (36 tests): `market_regs.v` on `market_lanes`, per-lane TIN / TOUT, 3-lane cycle-exact model in the ISS, `lanes_check` |
 | 14 | memory for 3 cores (own I-BRAM + own D-BRAM each, small shared RAM) + 3-way arbiter H > L > M; ISS runs 3 cores in lockstep | done (39 tests): `rtl/mem/arbiter3.v`, `rtl/mem/shared_ram.v`, core: `mmio_req`, loads wait for their turn; `model/multi_iss.py`; `tb_tri_core` (3 real cores, exact cycles) |
 | 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | done (41 tests): `hft_soc` with 3 cores, `mmio_devices` per core, `uart_merger.v`, `mailbox3.v`, `market_regs` 3 ports (lane ownership, KILL), `tri_hello` (all three cores) |
-| 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | |
+| 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | done (42 tests): `sw/programs/lane_demo` (L mean reversion with an EMA, M momentum with an 8-price slope, H wide spread + cool down after a jump; position limit 4), `model/lane_demo_ref.py`; in tb_soc, tb_top_board (twice) and the board_check self-test |
 | 17 | Vivado build + board run (end of Phase 1) | |
 
 ## 5. The base core today (after Step 11, end of Phase 0)
@@ -303,6 +303,8 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | UART: whole pieces tagged "L: " / "M: " / "H: ", long lines continued with "+", the merger's own line break is "\r\n" | lines of different cores never mix, and each core's text can be checked byte for byte whatever the UART speed (Step 15 decision) |
 | Mailbox: one slot per (sender, receiver); KILL blocks decisions until reset | no two cores ever write the same slot; KILL is the "stop trading" switch (Step 15 decision) |
 | One cycle counter per core; lane i's stamps use core i's counter | one core restarting its counter doesn't disturb the others (Step 15 decision) |
+| Step 16 strategies in software, on identical cores | gives the "before" numbers (decisions, cycles from book change to decision) that the lane hardware of the later phases (EMA unit, MAC, jump detector) is measured against (Step 16 decision) |
+| No KILL in lane_demo; a position limit per lane instead | KILL is already tested by tri_hello; the full risk rules come in their own phase (Step 16 decision) |
 | Arbiter: longest waiting first, then H > L > M | fixed priority alone (or "waited last cycle first") let H and L take turns for ever while M starved (found by tb_arbiter3); with this rule nobody waits more than 2 cycles in a row |
 
 ## 9. Working rules
