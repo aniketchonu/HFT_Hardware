@@ -131,4 +131,4 @@ Phase 2 (each lane gets hardware for its own strategy):
 - [x] Step 21: lane H: jump detector; after a jump, lane H ignores its decisions for a few book changes (cool-down in hardware); core H reads and sets it through IND
 - [x] Step 22: risk checks on every decision, in the same clock cycle: position limit on every lane; on lane H also order size, price band, rate limit and the kill switch; a decision now carries side, quantity and price
 - [x] Step 23: `lane_demo2`: the same feed twice, first with the strategies in software, then on the lane hardware with the risk checks; cycles per decision: lane L 63 -> 44, lane M 152 -> 48, lane H 66 -> 51
-- [ ] Step 24: on the board
+- [x] Step 24: on the board: `lane_demo2`, `lane_demo` and `tri_hello` print exactly what the model says, byte for byte, 2 runs each; three cores with all the lane hardware meet 50 MHz (WNS +0.144 ns, 18,422 LUTs, 37 DSPs). **Phase 2 complete**
