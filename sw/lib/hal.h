@@ -131,6 +131,16 @@ HAL_INLINE void     lane_signal(uint32_t lane, uint32_t decision) { mmio_write(L
 HAL_INLINE uint32_t lane_tin(uint32_t lane)  { return mmio_read(LANE_ADDR(lane, LANE_TIN_OFF)); }
 HAL_INLINE uint32_t lane_tout(uint32_t lane) { return mmio_read(LANE_ADDR(lane, LANE_TOUT_OFF)); }
 
+/* ---- lane L's EMA unit (Step 19) ----
+ * The hardware keeps a running average of 2 x the middle price, updated on every
+ * change of lane L's book: avg += (2*mid - avg) >> k. ema_avg() is that average
+ * x 256 (so ema_avg() >> 8 is in the same units as bid + ask). */
+#define EMA_VALID 0x80000000u
+HAL_INLINE uint32_t ema_ind(void)         { return mmio_read(ADDR_LANE_L + LANE_IND_OFF); }
+HAL_INLINE uint32_t ema_avg(void)         { return ema_ind() & 0x1FFFFFFu; }
+HAL_INLINE uint32_t ema_valid(void)       { return (ema_ind() & EMA_VALID) != 0u; }
+HAL_INLINE void     ema_set_k(uint32_t k) { mmio_write(ADDR_LANE_L + LANE_IND_OFF, k & 15u); }
+
 /* ---- lane L under its Phase 0 names (Steps 9/10) ---- */
 HAL_INLINE void     book_follow(uint32_t symbol) { mmio_write(ADDR_LANE_L + LANE_CFG_OFF, symbol); }
 HAL_INLINE uint32_t book_status(void)   { return mmio_read(ADDR_LANE_L + LANE_STATUS_OFF); }
