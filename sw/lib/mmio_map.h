@@ -43,6 +43,11 @@
 #define CLASS_IGNORE         0x3u
 #define SYS_EXIT_OFF         0x0u
 #define SYS_ID_OFF           0x4u
+#define SYS_CORE_ID_OFF      0x8u
+#define MB_L_OFF             0x0u
+#define MB_M_OFF             0x4u
+#define MB_H_OFF             0x8u
+#define MB_STATUS_OFF        0xCu
 #define LANE_STATUS_OFF      0x0u
 #define LANE_BID_OFF         0x4u
 #define LANE_ASK_OFF         0x8u
