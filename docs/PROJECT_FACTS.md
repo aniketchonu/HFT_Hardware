@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 17 done: the three-core system ran on the board (`lane_demo`, `tri_hello`, `book_demo` = model byte for byte, 2 runs each; 50 MHz met, WNS +0.146 ns). 42 tests pass. **Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board.** Phase 2 (lane hardware) is next.
+Last updated: Step 18 done: book depths per lane, L 16 / M 8 / H 4 (`LANE_*_DEPTH` in `mmio_map.vh`). 42 tests pass. Phase 0 (Steps 0-11) and Phase 1 (Steps 12-17) are complete and ran on the board. Phase 2 (lane hardware, Steps 18-24) is in progress.
 
 ---
 
@@ -39,7 +39,7 @@ The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 0
 | | Lane L (low volatility) | Lane M (mid volatility) | Lane H (high volatility) |
 |---|---|---|---|
 | Strategy | mean reversion: mid vs EMA ± margin | momentum: slope of last 16 mids vs threshold | trade only on wide spread; on a jump, cool down |
-| Order book depth | **16** levels per side | **8** | **4** |
+| Order book depth | **16** levels per side | **8** | **4** (since Step 18) |
 | Special hardware | EMA unit: `avg += (mid - avg) >>> k`, 1 cycle | 16-entry history buffer + MAC unit (DSP48) + slope FSM (~16 cycles) | price-jump detector: \|mid - prev\| > T → IRQ + cooldown |
 | Risk | basic (position limit) | basic (position limit) | extended, 5 rules in 1 cycle: position, max order size, price band, rate limit (token bucket), kill switch |
 | Core | **5-stage** RV32IM | **5-stage** RV32IM | **3-stage** RV32IM (based on our Lab 5B design) |
@@ -88,6 +88,26 @@ Step numbers carry on from Phase 0. The board is used at the end (Step 17) only.
 | 15 | 3 cores in `hft_soc`, CORE_ID, mailbox with KILL, output merger (whole lines, tagged by lane) | done (41 tests): `hft_soc` with 3 cores, `mmio_devices` per core, `uart_merger.v`, `mailbox3.v`, `market_regs` 3 ports (lane ownership, KILL), `tri_hello` (all three cores) |
 | 16 | three-lane demo: each lane trades its own stock at the same time, byte for byte against the model | done (42 tests): `sw/programs/lane_demo` (L mean reversion with an EMA, M momentum with an 8-price slope, H wide spread + cool down after a jump; position limit 4), `model/lane_demo_ref.py`; in tb_soc, tb_top_board (twice) and the board_check self-test |
 | 17 | Vivado build + board run (end of Phase 1) | done: 3 cores at 50 MHz (WNS +0.146 ns), 16,042 LUTs, 8,630 FFs, 22 RAMB36, 36 DSP48, 0 latches; `lane_demo` (1,056 bytes), `tri_hello` (429), `book_demo` (726) = model byte for byte, 2 runs each. **Phase 1 complete** |
+
+## 4c. Phase 2 steps (lane hardware)
+
+Step numbers carry on from Phase 1. The board is used at the end (Step 24) only.
+
+| Step | What | Status |
+|---|---|---|
+| 18 | book depths per lane: L 16, M 8, H 4 | done (42 tests): `LANE_L/M/H_DEPTH` + `BOOK_MAX_DEPTH` in `mmio_map.vh` (market_lanes / market_regs defaults, models, C); LEVEL past a lane's depth reads 0; book_demo / lanes_check / lane_demo check 16 levels per side |
+| 19 | lane L: EMA unit (`avg += (mid - avg) >> k`, 1 cycle per book change), read through IND (+0x10) | |
+| 20 | lane M: history of the last 16 middle prices + MAC (DSP48) + slope, ~16 cycles, read through IND | |
+| 21 | lane H: jump detector: flag in a register + cool-down in hardware (lane H ignores its decisions for N book changes after a jump) | |
+| 22 | risk checks on decisions: position limit (L, M); H: position, order size, price band, rate limit, kill switch in 1 cycle; limits in RISK (+0x30); SIGNAL = side + qty + price | |
+| 23 | `lane_demo2`: the three strategies on the lane hardware, side by side with the software numbers | |
+| 24 | Vivado build + board run (end of Phase 2) | |
+
+Phase 2 decisions (asked at the start of Phase 2): the cores read the new hardware through lane registers
+(IND), custom instructions stay in Phase 3; core H has no interrupt in Phase 2, so the jump detector
+sets a flag and runs the cool-down itself; a decision carries side, quantity and price (writing just 1 or
+2 still works: quantity 1 at the best price); every new unit registers its output (one cycle more, no
+longer path: the margin is 0.15 ns).
 
 ## 5. The base core today (after Step 11, end of Phase 0)
 
@@ -314,6 +334,10 @@ Address map: MMIO when `addr[31:28] == F`; `addr[11:8]` group (0 global, 1/2/3 l
 | UART: whole pieces tagged "L: " / "M: " / "H: ", long lines continued with "+", the merger's own line break is "\r\n" | lines of different cores never mix, and each core's text can be checked byte for byte whatever the UART speed (Step 15 decision) |
 | Mailbox: one slot per (sender, receiver); KILL blocks decisions until reset | no two cores ever write the same slot; KILL is the "stop trading" switch (Step 15 decision) |
 | One cycle counter per core; lane i's stamps use core i's counter | one core restarting its counter doesn't disturb the others (Step 15 decision) |
+| Lane book depths 16 / 8 / 4 (Step 18): one place, `LANE_*_DEPTH` in `mmio_map.vh` | lane L's mean reversion looks at the whole book, lane H only needs the top; LEVEL keeps one layout for all lanes and reads 0 past a lane's depth, so programs can read 16 levels of any lane. Yosys: a 16-level book is ~4,000 LUTs and 16 LUT levels deep (8 levels: ~2,000 and 13), shorter than the core's load -> multiplier path |
+| Phase 2 read-out through lane registers (IND), not custom instructions | works on today's cores, no change to the core in Phase 2; custom instructions stay in Phase 3 (Phase 2 decision) |
+| Jump detector: flag + cool-down in hardware | core H has no interrupt before Phase 3; the hardware cool-down needs no polling to be safe (Phase 2 decision) |
+| SIGNAL = side + quantity + price | the size and price-band risk rules need them; 1 / 2 alone still means quantity 1 at the best price (Phase 2 decision) |
 | Step 16 strategies in software, on identical cores | gives the "before" numbers (decisions, cycles from book change to decision) that the lane hardware of the later phases (EMA unit, MAC, jump detector) is measured against (Step 16 decision) |
 | No KILL in lane_demo; a position limit per lane instead | KILL is already tested by tri_hello; the full risk rules come in their own phase (Step 16 decision) |
 | Arbiter: longest waiting first, then H > L > M | fixed priority alone (or "waited last cycle first") let H and L take turns for ever while M starved (found by tb_arbiter3); with this rule nobody waits more than 2 cycles in a row |
