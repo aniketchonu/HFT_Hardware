@@ -30,8 +30,10 @@ Suites:
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
               benchmarks, market_probe and book_demo (feed unit + order book, Step 10),
-              lanes_check (one core watching the three lanes, Step 13); the last
-              three get the demo feed tb/vectors/feed/feed.hex
+              lanes_check (one core watching the three lanes, Step 13), tri_hello
+              (all three cores, Step 15); the last four get the demo feed
+              tb/vectors/feed/feed.hex. The list's third column says which cores
+              run (1 = core L alone, 7 = all three)
 
 The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
@@ -53,6 +55,7 @@ from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP, I,   
                       r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
 from rv32im_iss import (ISS, load_hex_words, PIPE_FILL, TAKEN_PENALTY,  # noqa: E402
                         MMIO_READ_PENALTY, DIV_PENALTY)
+from multi_iss import TriCore                                            # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/core"
@@ -159,9 +162,12 @@ def write_cycles(d, r):
 
 
 def write_list(suite, entries):
+    """one line per program: "name cycle_limit"; the soc list adds the cores that run
+    (bit 0 L, 1 M, 2 H; Step 15)"""
     with open(OUT / f"{suite}.lst", "w") as f:
-        for name, limit in entries:
-            f.write(f"{name} {limit}\n")
+        for e in entries:
+            extra = f" {e[2] if len(e) > 2 else 1}" if suite == "soc" else ""
+            f.write(f"{e[0]} {e[1]}{extra}\n")
 
 
 # ============================================================================
@@ -768,6 +774,56 @@ def compiled(name, rebuild, rx_bytes=None, feed=None):
     return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True, feed=feed)
 
 
+def compiled_tri(name, rebuild, feed=None):
+    """A C program that runs on all three cores (Step 15): the same image in each
+    core's I-BRAM / D-BRAM. model/multi_iss.py runs the three in lockstep. The folder
+    gets core L's files, and m/ and h/ with core M's and core H's (same images, their
+    own answers). Returns the cycle limit, or None."""
+    build = ROOT / "build" / name
+    have = (OUT / name / "imem.hex").exists()
+    if rebuild or not have:
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/build_sw.py"), name], cwd=ROOT,
+                           capture_output=True, text=True)
+        if r.returncode == 0 and (build / "imem.hex").exists():
+            prog = load_hex_words(build / "imem.hex")
+            dmem = load_hex_words(build / "dmem.hex") if (build / "dmem.hex").exists() else []
+            print(f"{name}: rebuilt from sw/programs/{name}")
+        elif "No RISC-V compiler" not in r.stdout + r.stderr:
+            raise SystemExit(f"{name}: compile failed\n{r.stdout}{r.stderr}")
+        elif have:
+            return compiled_tri(name, False, feed)
+        else:
+            print(f"{name}: no RISC-V compiler and no saved program; left out")
+            return None
+    else:
+        prog = load_hex_words(OUT / name / "imem.hex")
+        dmem = load_hex_words(OUT / name / "dmem.hex")
+        print(f"{name}: saved program, answers re-made by the three-core model (--rebuild-c to recompile)")
+    sim = TriCore([(prog, dmem)] * 3, feed=feed).run()
+    d = OUT / name
+    for i, sub in enumerate(("", "m", "h")):
+        c = sim.cores[i]
+        if c.result.reason != "exit" or c.result.exit_code != 0:
+            raise SystemExit(f"{name}: core {i} ended with {c.result.reason} / exit code {c.result.exit_code}.\n"
+                             f"What it printed:\n{c.result.uart}")
+        cd = d / sub if sub else d
+        cd.mkdir(parents=True, exist_ok=True)
+        write_hex(cd / "imem.hex", prog, IWORDS)
+        write_hex(cd / "dmem.hex", dmem, DWORDS)
+        write_hex(cd / "exp_regs.hex", c.result.regs, 32)
+        write_hex(cd / "exp_dmem.hex", [int.from_bytes(c.dmem[4 * k:4 * k + 4], "little") for k in range(DWORDS)],
+                  DWORDS)
+        with open(cd / "exp_mmio.txt", "w") as f:
+            for addr, value, size in c.result.mmio_writes:
+                f.write(f"{addr:08x} {size:x} {value:08x}\n")
+        (cd / "exp_cycles.txt").write_text(f"{sim.cycles(i)}\n{c.result.mmio_reads}\n"
+                                           f"# three cores in lockstep (model/multi_iss.py), waited {sim.waits[i]}\n")
+    if feed is not None:
+        with open(d / "feed.hex", "w", newline="\n") as f:
+            f.writelines(f"{w:016X}\n" for w in feed)
+    return 2 * max(sim.cycles(i) for i in range(3)) + 200
+
+
 # what board_check receives in the tests (scripts/board_check.py sends the same bytes)
 BOARD_RX = b"hello from the PC 0123456789 !?#\x04"
 
@@ -807,6 +863,7 @@ def main():
     bench = compiled("benchmarks", a.rebuild_c)
     demo = compiled("book_demo", a.rebuild_c, feed=demo_feed())
     lanes = compiled("lanes_check", a.rebuild_c, feed=demo_feed())
+    tri = compiled_tri("tri_hello", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -825,6 +882,8 @@ def main():
         soc.append(("book_demo", demo))
     if lanes:
         soc.append(("lanes_check", lanes))
+    if tri:
+        soc.append(("tri_hello", tri, 7))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 
