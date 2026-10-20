@@ -98,12 +98,13 @@ class Book:
         a = self.asks[0] if self.asks else (0, 0)
         return b[0], b[1], a[0], a[1]
 
-    def snapshot_line(self):
+    def snapshot_line(self, pad=None):
         """the line format of the expected-output files (hex):
         n_bid n_ask overflow missing last_trade, then DEPTH x (bid px qty), then DEPTH x (ask px qty);
-        empty levels are 0 0"""
+        empty levels are 0 0. pad: write that many levels per side instead of DEPTH (the levels
+        past DEPTH are 0 0, which is what the hardware's level read gives there)"""
         def levels(lv):
-            full = lv + [(0, 0)] * (self.depth - len(lv))
+            full = lv + [(0, 0)] * ((pad or self.depth) - len(lv))
             return " ".join(f"{p:04x} {q:04x}" for p, q in full)
         return (f"{len(self.bids):x} {len(self.asks):x} {self.overflow:04x} {self.missing:04x} "
                 f"{self.last_trade:04x} {levels(self.bids)} {levels(self.asks)}")
