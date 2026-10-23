@@ -51,6 +51,12 @@ DIV_PENALTY = 33              # a divide sits in EX for 34 cycles
 CYCLE_READ_OFFSET = 2         # counter value = model cycles before the load + this (measured on the core)
 CYCLE_CLEAR_OFFSET = 4        # after a write to CYCLE_LO (measured on the core)
 
+# ---- Phase 3 custom instructions (docs/PHASE3_SPEC.md) ----
+# Off by default: a core only runs them when its ISS is made with ema=True / mac=True.
+# They take one pipeline slot like an add, so they add nothing to the timing model.
+OP_CUSTOM0 = 0x0B             # core L: ema.upd (funct3 0), ema.rd (funct3 1)
+OP_CUSTOM1 = 0x2B             # core M: mac.clr (funct3 0), mac (1), mac.rd (2)
+
 
 class SimError(Exception):
     pass
@@ -143,7 +149,8 @@ class RunResult:
 
 
 class ISS:
-    def __init__(self, imem_words, dmem_words=(), imem_bytes=H.MEM_IMEM_BYTES, dmem_bytes=H.MEM_DMEM_BYTES):
+    def __init__(self, imem_words, dmem_words=(), imem_bytes=H.MEM_IMEM_BYTES, dmem_bytes=H.MEM_DMEM_BYTES,
+                 ema=False, mac=False, div_penalty=DIV_PENALTY):
         if len(imem_words) * 4 > imem_bytes:
             raise SimError(f"program is {len(imem_words) * 4} bytes, I-BRAM holds {imem_bytes}")
         if len(dmem_words) * 4 > dmem_bytes:
@@ -167,6 +174,11 @@ class ISS:
         self.mailbox = Mailbox()       # messages between cores (shared by model/multi_iss.py)
         self.shared = None             # optional list of words: the shared RAM (Step 14, model/multi_iss.py)
         self.extra_cycles = 0          # cycles this core waited for the shared RAM (set by multi_iss.py)
+        self.ema = ema                 # Phase 3: core L has ema.upd / ema.rd
+        self.mac = mac                 # Phase 3: core M has mac.clr / mac / mac.rd
+        self.div_penalty = div_penalty # extra cycles per divide (33 for the radix-2 divider)
+        self.avg = 0                   # ema.* state register (0 after reset)
+        self.acc = 0                   # mac.* state register (0 after reset)
 
     def attach_market(self, feed_words):
         """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed.
@@ -274,7 +286,7 @@ class ISS:
     def model_cycles(self):
         """core cycles used by the instructions finished so far (timing model, no fill)"""
         r = self.result
-        return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + DIV_PENALTY * r.divs
+        return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + self.div_penalty * r.divs
                 + self.extra_cycles)
 
     def store_delay(self):
@@ -282,7 +294,7 @@ class ISS:
         it (pc + 4; a store never jumps) is in EX at the same time, and if that is a
         divide, the whole pipeline - the store too - waits for the divide (33 cycles)"""
         nxt = self.pc // 4 + 1
-        return DIV_PENALTY if nxt < len(self.imem) and is_div(self.imem[nxt]) else 0
+        return self.div_penalty if nxt < len(self.imem) and is_div(self.imem[nxt]) else 0
 
     # ---------- execution ----------
     def wr(self, rd, v):
@@ -375,6 +387,18 @@ class ISS:
             else:
                 raise SimError(f"illegal OP at 0x{pc:08X}")
             self.wr(rd, v)
+        elif op == OP_CUSTOM0 and self.ema and f7 == 0 and f3 in (0, 1):   # Phase 3, core L
+            if f3 == 0:                                    # ema.upd rd, rs1, rs2
+                k = b & 15
+                self.avg = (self.avg + (s32((a - self.avg) & MASK32) >> k)) & MASK32
+            self.wr(rd, self.avg)                          # ema.upd: the new avg; ema.rd: avg
+        elif op == OP_CUSTOM1 and self.mac and f7 == 0 and f3 in (0, 1, 2):  # Phase 3, core M
+            if f3 == 0:                                    # mac.clr
+                self.acc = 0
+            elif f3 == 1:                                  # mac rs1, rs2 (low 32 bits, wraps)
+                self.acc = (self.acc + a * b) & MASK32
+            else:                                          # mac.rd rd
+                self.wr(rd, self.acc)
         elif op == 0x0F:                                   # FENCE: nothing to do here
             pass
         elif op == 0x73:                                   # SYSTEM
