@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # instruction encoders live in model/rv32_asm.py (shared with the core tests)
 from rv32_asm import R, I, S, B, U, J, EBREAK, li  # noqa: E402
+from rv32_asm import ema_upd, ema_rd, mac_clr, mac, mac_rd  # noqa: E402
 
 
 def run(prog, dmem=(), steps=1000):
@@ -220,6 +221,135 @@ def test_timing_counters():
     ]
     r = ISS(prog + [EBREAK]).run(100)
     check_eq((r.taken, r.mmio_reads, r.divs), (2, 1, 2), "taken, mmio_reads, divs")
+
+
+# ---------- 9. Phase 3 custom instructions (docs/PHASE3_SPEC.md) ----------
+def run_opt(prog, steps=1000, **opt):
+    iss = ISS(prog + [EBREAK], **opt)
+    iss.run(steps)
+    return iss
+
+
+def test_custom_encodings_match_spec():
+    """the hex values written in the spec (checked there with GCC .insn)"""
+    check_eq(ema_upd(10, 11, 12), 0x00C5850B, "ema.upd a0,a1,a2")
+    check_eq(ema_rd(10), 0x0000150B, "ema.rd a0")
+    check_eq(mac_clr(), 0x0000002B, "mac.clr")
+    check_eq(mac(11, 12), 0x00C5902B, "mac a1,a2")
+    check_eq(mac_rd(10), 0x0000252B, "mac.rd a0")
+
+
+def test_ema_hand_worked():
+    # first sample with k = 0 loads avg exactly; then k = 1 halves the step; ema.rd reads it back
+    iss = run_opt(li(1, 1000) + li(2, 0) + [ema_upd(3, 1, 2)]
+                  + li(1, 2000) + li(2, 1) + [ema_upd(4, 1, 2), ema_rd(5)], ema=True)
+    check_eq((iss.x[3], iss.x[4], iss.x[5], iss.avg), (1000, 1500, 1500, 1500), "k=0 then k=1")
+    # negative step with k = 1: 1500 + ((-1500) >>> 1) = 750; k = 15 with a small step moves nothing
+    iss = run_opt(li(1, 1500) + li(2, 0) + [ema_upd(0, 1, 2)]
+                  + li(1, 0) + li(2, 1) + [ema_upd(3, 1, 2)]
+                  + li(1, 751) + li(2, 15) + [ema_upd(4, 1, 2)], ema=True)
+    check_eq((iss.x[3], iss.x[4]), (750, 750), "negative step, k=15")
+    check_eq(iss.x[0], 0, "rd = x0 stays 0 (state still updated)")
+    # arithmetic shift: step -3 >>> 1 = -2 (rounds down, like Python >>)
+    iss = run_opt(li(1, 10) + li(2, 0) + [ema_upd(0, 1, 2)] + li(1, 7) + li(2, 1) + [ema_upd(3, 1, 2)], ema=True)
+    check_eq(iss.x[3], 8, "10 + (-3 >>> 1) = 8")
+
+
+def test_ema_only_low_4_bits_of_k():
+    iss = run_opt(li(1, 64) + li(2, 0) + [ema_upd(0, 1, 2)] + li(1, 0) + li(2, 0x12) + [ema_upd(3, 1, 2)], ema=True)
+    check_eq(iss.x[3], 48, "k = 0x12 -> rs2[3:0] = 2 -> 64 + (-64 >>> 2) = 48")
+
+
+def test_ema_random_vs_ema_model():
+    from ema_model import ema_step, FRAC
+    rng = random.Random(11)
+    for _ in range(20000):
+        avg0 = rng.randrange(0, 1 << 25)
+        bid, ask = rng.randrange(1, 1 << 16), rng.randrange(1, 1 << 16)
+        k = rng.randrange(16)
+        want, _v = ema_step(avg0, True, bid, ask, k)
+        iss = ISS([EBREAK], ema=True)
+        iss.avg = avg0
+        iss.x[1], iss.x[2] = (bid + ask) << FRAC, k
+        iss.imem[0] = ema_upd(3, 1, 2)
+        iss.imem[1] = EBREAK
+        iss.run(10)
+        check_eq(iss.x[3], want & M32, f"avg={avg0} bid={bid} ask={ask} k={k}")
+
+
+def test_mac_hand_worked():
+    INT_MIN = 0x80000000
+    iss = run_opt([mac_clr()] + li(1, 3) + li(2, 4) + [mac(1, 2), mac(1, 2), mac(1, 2), mac_rd(5)], mac=True)
+    check_eq(iss.x[5], 36, "three macs then mac.rd")
+    iss = run_opt(li(1, INT_MIN) + li(2, M32) + [mac(1, 2), mac_rd(5)], mac=True)
+    check_eq(iss.x[5], INT_MIN, "INT_MIN * -1 wraps to INT_MIN")
+    iss = run_opt(li(1, 0x7FFFFFFF) + li(2, 2) + [mac(1, 2), mac_rd(5), mac(1, 2), mac_rd(6), mac_clr(), mac_rd(7)],
+                  mac=True)
+    check_eq((iss.x[5], iss.x[6], iss.x[7]), (0xFFFFFFFE, 0xFFFFFFFC, 0), "wraps, then clear")
+    iss = run_opt(li(1, M32) + li(2, M32) + [mac(1, 2), mac_rd(0)], mac=True)
+    check_eq((iss.x[0], iss.acc), (0, 1), "-1 * -1 = 1; mac.rd x0 leaves x0 = 0")
+
+
+def test_mac_random_vs_c_reference():
+    rng = random.Random(12)
+    for _ in range(200):
+        pairs = [(rng.randrange(1 << 32), rng.randrange(1 << 32)) for _ in range(rng.randrange(1, 9))]
+        prog = [mac_clr()]
+        for a, b in pairs:
+            prog += li(1, a) + li(2, b) + [mac(1, 2)]
+        iss = run_opt(prog + [mac_rd(5)], 2000, mac=True)
+        want = 0
+        for a, b in pairs:
+            want = (want + a * b) & M32                    # C: acc = acc + a * b; (uint32_t)
+        check_eq(iss.x[5], want, "mac sum")
+
+
+def test_custom_ops_cost_no_cycles():
+    iss = run_opt([ema_upd(1, 0, 0), ema_rd(2), ema_upd(1, 0, 0), ema_rd(2)], ema=True)
+    plain = run_opt([I(1, 0, 0, 1)] * 4)
+    check_eq(iss.model_cycles(), plain.model_cycles(), "4 custom ops cost the same as 4 addi")
+
+
+def test_custom_ops_illegal_without_option_or_bad_funct():
+    cases = [
+        ([ema_upd(1, 2, 3)], {}),                          # core without the EMA unit
+        ([ema_rd(1)], {"mac": True}),                      # EMA op on the MAC core
+        ([mac(1, 2)], {"ema": True}),                      # MAC op on the EMA core
+        ([R(0, 0, 0, 2, 1, 0x0B)], {"ema": True}),         # reserved funct3 under custom-0
+        ([R(0, 0, 0, 3, 1, 0x2B)], {"mac": True}),         # reserved funct3 under custom-1
+        ([R(1, 0, 0, 0, 1, 0x0B)], {"ema": True}),         # funct7 != 0
+    ]
+    for prog, opt in cases:
+        try:
+            run_opt(prog, **opt)
+        except SimError as e:
+            check("illegal" in str(e), str(e))
+        else:
+            raise AssertionError(f"no error for 0x{prog[0]:08X} with {opt}")
+
+
+def test_div_penalty_option():
+    prog = [R(1, 1, 1, 4, 7)]                              # div
+    a = run_opt(prog)
+    b = run_opt(prog, div_penalty=16)
+    check_eq(a.model_cycles() - b.model_cycles(), 33 - 16, "per-core divide cost")
+
+
+def test_tricore_options():
+    from multi_iss import TriCore
+    prog_l = li(1, 500) + [ema_upd(2, 1, 0), EBREAK]
+    prog_m = li(1, 6) + li(2, 7) + [mac(1, 2), mac_rd(3), EBREAK]
+    tc = TriCore([(prog_l, ()), (prog_m, ()), ([EBREAK], ())], options=[{"ema": True}, {"mac": True}, {}])
+    check_eq((tc.cores[0].ema, tc.cores[1].mac, tc.cores[2].ema, tc.cores[2].mac), (True, True, False, False),
+             "options reach each core")
+    tc.run(1000)
+    check_eq((tc.cores[0].x[2], tc.cores[1].x[3]), (500, 42), "core L ran ema.upd, core M ran mac")
+    try:
+        TriCore([([mac(1, 2), EBREAK], ())]).run(100)
+    except SimError:
+        pass
+    else:
+        raise AssertionError("no options: custom op must be illegal")
 
 
 # ---------- 8. compiled program ----------
