@@ -110,6 +110,33 @@ def jalr(rd, rs1, off):
     return I(off, rs1, 0, rd, 0x67)
 
 
+# ---------- Phase 3 custom instructions (docs/PHASE3_SPEC.md) ----------
+# R-type, funct7 = 0. In C they are written with .insn, e.g. ".insn r 0x0B, 0, 0, a0, a1, a2".
+def ema_upd(rd, rs1, rs2):
+    """core L: avg = avg + ((rs1 - avg) >>> rs2[3:0]); rd = avg"""
+    return R(0, rs2, rs1, 0, rd, 0x0B)
+
+
+def ema_rd(rd):
+    """core L: rd = avg"""
+    return R(0, 0, 0, 1, rd, 0x0B)
+
+
+def mac_clr():
+    """core M: acc = 0"""
+    return R(0, 0, 0, 0, 0, 0x2B)
+
+
+def mac(rs1, rs2):
+    """core M: acc = acc + rs1 * rs2 (low 32 bits)"""
+    return R(0, rs2, rs1, 1, 0, 0x2B)
+
+
+def mac_rd(rd):
+    """core M: rd = acc"""
+    return R(0, 0, 0, 2, rd, 0x2B)
+
+
 def write_hex(path, words, n_words):
     """write a $readmemh file for a memory of n_words. Trailing zero words are left
     out to keep the files small; a final '@<last index> 00000000' line makes the
