@@ -1,7 +1,8 @@
 # Phase 3 spec: custom instructions and radix-4 divider
 
 Status: **AGREED** (final). Bharat and Bhavya write their names in the last section.
-The Python model (ISS) follows this file; the RTL is not built yet.
+The Python model (ISS) and the RTL follow this file (checked in simulation; Vivado timing
+and the board still to be checked).
 If the code and this file ever disagree, this file wins and the code gets fixed.
 
 Starting point: commit `28263eb`, tag `phase2-board`.
@@ -122,9 +123,12 @@ Example encodings:
 | `DIV`: `0x80000000 / -1` (overflow) | `0x80000000` | 0 |
 | normal | rounded toward 0 | has the same sign as the dividend |
 
-- Cycle count: must be the same for every input. "About 17 cycles" is a target only. The
-  real number is measured in simulation and written here. The ISS `div_penalty` for core M
-  is then set to (measured cycles - 1).
+- Cycle count: must be the same for every input. "About 17 cycles" was the target.
+  **Measured in simulation (`div_r4` test): done comes 17 cycles after start for every
+  divide, so a divide sits in EX for 18 cycles (radix-2: 34).** The ISS `div_penalty` for
+  core M is 17 (radix-2: 33).
+- The module is `rtl/core/Div_R4.v` (module `div_r4`), next to `Div_Unit.v`, so the existing
+  scripts (`run_tests.py`, `build_board.tcl`) pick it up with the other core files.
 
 ## 8. Tests that must pass before a feature counts as done
 
