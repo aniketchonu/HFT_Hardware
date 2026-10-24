@@ -1,0 +1,29 @@
+Press the red CPU RESET button on the board now (run 1 of 2) ...
+Press the red CPU RESET button on the board now (run 2 of 2) ...
+L: core L: lane L, stock 3, mean reversion
+L: round 1 (software): saw 16 book changes, 4 decisions taken, position 4
+L: round 1: book change -> decision 58..71 cycles, total 254
+L: round 2 (hardware): saw 20 book changes, 2 decisions taken, 0 rejected by the lane (0 in a cool-down), position 2
+L: round 2: book change -> decision 42..46 cycles, total 88
+L: lane  round     changes  taken  rejected  cycles/decision (min..max, average)
+L:   L   software       16      4         0  58..71, 63
+L:   L   hardware       20      2         0  42..46, 44
+L:   M   software       15      4         0  145..183, 157
+L:   M   hardware       21      4         4  40..51, 46
+L:   H   software       14      6         0  57..78, 66
+L:   H   hardware       17      4         5  35..70, 51
+L: lane demo 2: PASS (6 books = Python model)
+L: core L: PASS
+M: core M: lane M, stock 6, momentum
+M: round 1 (software): saw 15 book changes, 4 decisions taken, position 4
+M: round 1: book change -> decision 145..183 cycles, total 628
+M: round 2 (hardware): saw 21 book changes, 4 decisions taken, 4 rejected by the lane (0 in a cool-down), position 4
+M: round 2: book change -> decision 40..51 cycles, total 185
+M: core M: PASS
+H: core H: lane H, stock 9, wide spread + jumps
+H: round 1 (software): saw 14 book changes, 6 decisions taken, position 4
+H: round 1: book change -> decision 57..78 cycles, total 397
+H: round 2 (hardware): saw 17 book changes, 4 decisions taken, 5 rejected by the lane (2 in a cool-down), position 2
+H: round 2: book change -> decision 35..70 cycles, total 206
+H: core H: PASS
+BOARD CHECK PASSED: 1504 bytes of text from the board (cores LMH), all exactly as the model says (lane_demo2, 2 runs, identical)
