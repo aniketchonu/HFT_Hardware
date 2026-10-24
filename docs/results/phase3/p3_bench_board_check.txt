@@ -1,0 +1,11 @@
+Press the red CPU RESET button on the board now (run 1 of 2) ...
+Press the red CPU RESET button on the board now (run 2 of 2) ...
+L: EMA 64 samples: avg 2057, C 574 cycles, ema.upd 447 cycles
+L: core L: 20 divides took 806 cycles
+L: core L: PASS
+M: slope x32: first 336, last -272, C 4368 cycles, mac 3880 cycles
+M: core M: 20 divides took 486 cycles
+M: core M: PASS
+H: core H: 20 divides took 806 cycles
+H: core H: PASS
+BOARD CHECK PASSED: 267 bytes of text from the board (cores LMH), all exactly as the model says (p3_bench, 2 runs, identical)

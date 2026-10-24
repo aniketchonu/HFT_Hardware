@@ -1,0 +1,13 @@
+program        lane_demo2 (3 core(s))
+clock          50 MHz (20 ns)
+timing  OK     WNS = 0.172 ns (setup slack, must be >= 0)
+hold    OK     WHS = 0.028 ns
+worst path     u_soc/c[0].u_dmem/mem_reg_3/CLKBWRCLK -> u_soc/c[0].cpu/EX_MEM_inst/MEM_ALU_Result_reg[4]/D
+BRAM    OK     22 x RAMB36 + 0 x RAMB18 (I-BRAM + D-BRAM for 3 core(s), 1 program memory pair(s) shared, feed memory)
+latches OK     0
+DSP48          37
+LUTs           19107   (cells; utilization.rpt has the exact count of 63,400)
+flip-flops     9692
+LUT-RAM cells  909   (small memories built from LUTs: UART buffers, lane queues, shared RAM, register files)
+bitstream      C:/SI_git/HFT_Hardware/build/board/lane_demo2/top_board.bit
+RESULT: OK
