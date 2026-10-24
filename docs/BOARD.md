@@ -243,6 +243,39 @@ lane  round     changes  taken  rejected  cycles/decision (min..max, average)
 `book_demo` (one core) was not run again: `lane_demo` and `lane_demo2` cover the same feed and
 books on all three lanes, and `book_demo` runs on the Phase 2 system in simulation (soc, top_board).
 
+## Results on our board (Step 27, Phase 3 cores)
+
+Vivado 2025.2, Nexys A7-100T, 50 MHz. Core L has `ema.upd` / `ema.rd`, core M has `mac.*` and
+the radix-4 divider, core H is the plain core (see `docs/PHASE3_SPEC.md`).
+
+| Program | Cores | Board output |
+|---|---|---|
+| `p3_bench` | L, M, H | each core's text same as the model, both runs identical |
+| `lane_demo2` | L, M, H | each core's text same as the model, both rounds, both runs identical |
+
+| Build | WNS | WHS |
+|---|---|---|
+| Phase 3 cores (`p3_bench`, `lane_demo2`) | +0.172 ns | +0.028 ns |
+| Phase 2 (Step 24, for comparison) | +0.144 ns | +0.048 ns |
+
+The full reports (timing, utilisation) and the board output are in `docs/results/phase3/`.
+
+What `p3_bench` printed (the same in simulation and on the board):
+
+```
+L: EMA 64 samples: avg 2057, C 574 cycles, ema.upd 447 cycles
+L: core L: 20 divides took 806 cycles
+M: slope x32: first 336, last -272, C 4368 cycles, mac 3880 cycles
+M: core M: 20 divides took 486 cycles
+H: core H: 20 divides took 806 cycles
+```
+
+`lane_demo2`'s lane M numbers are not the same as in Step 24 (software round 143..168, average 152
+then; 145..183, average 157 now; hardware round 20 book changes then, 21 now). Core M's divides
+got faster, so it reaches its next look at the book at different times and sees a slightly
+different series of book changes. Lanes L and H print the same numbers as before. For a
+like-for-like comparison of the new hardware, use `p3_bench`.
+
 ## Running from Ubuntu (WSL) on Windows
 
 Windows Vivado has no `vivado.exe` on the WSL path; its launcher is `vivado.bat`, which has to

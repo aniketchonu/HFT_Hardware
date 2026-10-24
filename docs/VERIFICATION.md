@@ -60,6 +60,7 @@ The golden models have their own tests too, because a wrong model would make us 
 - **Board results (Step 11).** `board_check`, `benchmarks` and `book_demo` all print on the board exactly what the model prints, byte for byte (`benchmarks` and `book_demo` twice, with the reset button in between). See [`BOARD.md`](BOARD.md).
 - **Board results (Step 17).** The three-core system: `lane_demo` and `tri_hello` (all three cores) and `book_demo` (core L) print exactly what the model prints for each core, byte for byte, twice each with the reset button in between.
 - **Board results (Step 24).** The three-core system with all the Phase 2 lane hardware: `lane_demo2` (software round and hardware round, with the risk checks), `lane_demo` and `tri_hello` print exactly what the model prints for each core, byte for byte, twice each with the reset button in between.
+- **Board results (Step 27).** Phase 3 cores (L with `ema.*`, M with `mac.*` and the radix-4 divider): `p3_bench` and `lane_demo2` print exactly what the model prints for each core, byte for byte, twice each with the reset button in between.
 - **The real clock (MMCM).** In simulation `top_board` divides the clock with a flip-flop; on the board an MMCM does it. The board check is what proves the MMCM setup.
 
 ## Current tests
@@ -116,6 +117,11 @@ The golden models have their own tests too, because a wrong model would make us 
 | `soc` | `tb/top/tb_soc.v` | Full system (`hft_soc`: three cores + BRAMs + real UART merger, counters, SYS, market, mailbox, shared RAM), watching only the pins: every piece on the TX pin well formed, each core's text put back together matches its model byte for byte; `tri_hello` on all three cores (mailbox ring, shared RAM, a lane each, KILL); `lane_demo` on all three cores (each core trades its own lane, every count and latency printed must match); `lane_demo2` on all three cores (two rounds, software then lane hardware: every count, reject and latency printed must match); the rest on core L alone: 40 bytes sent into RX echoed back +1 (with the status bits, like real software), cycle-counter program, smoke, board_check (timings + echo, RX sent after its prompt), benchmarks, exit codes; `market_probe` (feed and book registers read at every clock residue while the feed runs, stop, restart, symbol change; all of D-BRAM compared with the cycle-exact model) `book_demo` (the trading demo: decisions and latencies printed must match the model) and `lanes_check` (one core, three lanes: everything printed must match); since Step 13 `market_probe` also reads the class table, lanes M and H, IGN and every lane's TIN / TOUT; since Step 19 `market_probe` also reads lane L's IND back to back from START at every clock residue and writes k on every edge for a while (an update on a k write's edge uses the old k); since Step 20 also lane M's IND: at every clock residue from START, while slopes are worked out and restarted in a 1024-message run, and after lane M's stock changes; since Step 21 also lane H's IND at every clock residue from START, and decisions written to lane H with T 0, N 4 during the 1024-message run, some during a cool-down (ignored) and some not; since Step 22 also orders on lanes L and H that break each risk rule, written a few cycles apart so lane H's token bucket empties and refills, with POS and REJ read after them |
 | `top_board` | `tb/top/tb_top_board.v` | The board top level through its pins only: core clock is board clock / 2, reset button and clock lock hold the core in reset, which UART pin is which, LEDs (running, finished, exit 0, exit code). Runs `board_check` and `benchmarks` (the programs that go on the board) twice each, memories loaded once, pressing the reset button in between; every run must print exactly what the model printed. For `benchmarks` this is the test of the `.data` reload: `sort` changes `.data`. Also runs `book_demo` twice (feed memory loaded once), and `tri_hello`, `lane_demo` and `lane_demo2` twice on all three cores |
 | `py_board_check` | `scripts/board_check.py --selftest` | The board-check script against a pretend board: passes the right output (also with junk before the reset), fails when one byte of the timings or the echo is wrong; for `benchmarks` with `--runs 2`, fails when a cycle count is wrong in run 1 or only in run 2; for `tri_hello`, fails when one core's text is wrong or missing; for `lane_demo` and `lane_demo2` with `--runs 2`, fails when one core's numbers are wrong in either run |
+| `div_r4` | `tb/core/tb_div_unit.v` + `DIV_KIND=1` | The radix-4 divider `rtl/core/Div_R4.v` with the same checks as `div_unit`: spec corner cases (x/0, INT_MIN / -1, signs), done exactly 17 cycles after start for every divide, result held until ack, start ignored while busy, back to back, 100,000 random divides |
+| `core_custom_l` | `tb/core/tb_core.v` + `SUITE=custom_l`, `HAS_EMA=1` | Core L against the ISS (with `ema=True`): 5 directed programs (first sample, k = 0 / 1 / 15, negative steps, k from rs2[3:0] only, the result used 1-3 instructions later, inputs loaded just before, `ema.upd` in the slots flushed by `beq` / `jal` / `jalr`, next to divides and MMIO loads, rd = x0) and 10 random programs (about 90 EMA instructions each); every step stored to D-BRAM; exact cycle count |
+| `core_custom_m` | `tb/core/tb_core.v` + `SUITE=custom_m`, `HAS_MAC=1 DIV_KIND=1` | Core M against the ISS (with `mac=True` and the radix-4 divide cost): 4 directed programs (clear, three `mac` in a row, INT_MIN x -1, wrap, `mac.rd` right after `mac`, flushed `mac` / `mac.clr`, next to divides and MMIO loads, rd = x0) and 10 random programs; exact cycle count |
+| `core_r4` | `tb/core/tb_core.v` + `SUITE=r4`, `HAS_MAC=1 DIV_KIND=1` | Core M with the radix-4 divider on the programs that divide (directed `div` and `cycle_read`, smoke, 10 random): results and the exact cycle count with 17 extra cycles per divide |
+| `core_custom_freeze` | `tb/core/tb_core.v` + `SUITE=custom_lm FREEZE=30` | All custom_l and custom_m programs again on a core with both units, with random pipeline freezes; results must not change (each custom instruction acts exactly once) |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
 
 ### How the core tests work
@@ -492,6 +498,20 @@ Mutation check (Step 23), each one fails at least one test:
 | market: lane L's EMA fed lane M's prices | market_regs, soc |
 | market: lane H's T / N writes lost | market_regs, soc |
 | model: lane M's slope one edge late | mom_unit |
+
+Mutation check (Step 26), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| core M: `mac.rd` does not see a `mac` still in MEM | core_custom_m |
+| core L: `avg` updated while the pipeline is frozen | core_custom_l, core_custom_freeze |
+| cores L / M: a flushed custom instruction still changes the state | core_custom_l, core_custom_m |
+| core L: logical instead of arithmetic shift in `ema.upd` | core_custom_l |
+| custom_l programs run on the plain core | core_custom_l |
+
+Since Step 26 `soc` also runs `p3_bench` on all three cores (plain C against the new instructions;
+every result and cycle count printed must match the three-core model, which now uses each core's
+options: `model/gen_core_vectors.py`, `CORE_OPTS`).
 
 ## Adding a test
 

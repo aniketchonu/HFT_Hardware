@@ -204,3 +204,23 @@ path. The `explore` build option was not needed.
 
 **For Phase 3:** the margin is still about 0.15 ns and it is the core's own path. Phase 3 changes the
 cores, so that is where timing will move. The T1 options (MUL in 2 cycles; 40 MHz) still apply.
+
+---
+
+## Step 27 check: Phase 3 cores L and M
+
+**Status:** OK, no new failure
+**Build:** Step 27, `build_board.tcl -tclargs p3_bench` / `lane_demo2`, Vivado 2025.2
+
+| | Step 24 (Phase 2) | Step 27 (Phase 3 cores) |
+|---|---|---|
+| WNS | +0.144 ns | **+0.172 ns** |
+| WHS (hold) | +0.048 ns | +0.028 ns |
+
+Full reports: `docs/results/phase3/<program>/timing.rpt` and `utilization.rpt`.
+
+Two choices in the design kept the new instructions off the multiplier path: `mac` goes down the
+pipe as a MUL and its product is added to the accumulator one stage later (in MEM), and the
+custom result shares the divider's input of the EX result mux, so the multiplier's result goes
+through no more mux levels than before. The small gain over Step 24 is placement noise, not a
+faster design. The margin is still thin: check WNS after every build in Step 28 and Phase 4.

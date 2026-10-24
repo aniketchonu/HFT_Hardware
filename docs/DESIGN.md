@@ -97,9 +97,9 @@ Each lane is tuned for a different kind of stock:
 | Order book depth | 16 price levels per side | 8 | 4 (in place since Step 18) |
 | Special hardware | EMA unit (running average, 1 cycle) | history buffer + multiply-accumulate unit + slope calculator (~16 cycles) | price-jump detector that interrupts the core |
 | Risk | position limit | position limit | 5 rules in 1 cycle: position, order size, price band, rate limit, kill switch |
-| Core | 5-stage RV32IM | 5-stage RV32IM | 3-stage RV32IM with interrupts |
-| Custom instructions | `ema.upd`, `ema.rd` | `mac.clr`, `mac`, `mac.rd` | `mret` + the interrupt registers |
-| Divider | none (shifts instead) | faster radix-4 (~17 cycles) | standard (34 cycles) |
+| Core | 5-stage RV32IM | 5-stage RV32IM | 3-stage RV32IM with interrupts (planned; 5-stage until then) |
+| Custom instructions | `ema.upd`, `ema.rd` (built) | `mac.clr`, `mac`, `mac.rd` (built) | `mret` + the interrupt registers (planned) |
+| Divider | standard (34 cycles) | faster radix-4 (18 cycles, built) | standard (34 cycles) |
 
 Why lane H gets a shorter pipeline: its code is short and full of branches, and a
 3-stage pipeline loses fewer cycles on every taken branch and every interrupt.
@@ -200,7 +200,9 @@ finished phase.
 If time gets short we drop, in this order: the live UART feed, the radix-4 divider,
 interrupts (core H then polls instead).
 
-Phase 0 is split into Steps 0-11 and Phase 1 into Steps 12-17. The README shows which ones are done.
+Phase 0 is Steps 0-11, Phase 1 Steps 12-17, Phase 2 Steps 18-24 and Phase 3 Steps 25-28.
+The README shows which ones are done. The exact rules for the Phase 3 instructions and divider
+are in [`PHASE3_SPEC.md`](PHASE3_SPEC.md).
 
 ## Decisions and why
 

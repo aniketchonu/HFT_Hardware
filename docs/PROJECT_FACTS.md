@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 24 done: Phase 2 on the board. `lane_demo2`, `lane_demo` and `tri_hello` print exactly what the model says, 2 runs each; three cores with all the lane hardware meet 50 MHz (WNS +0.144 ns). 51 tests pass. Phase 0 (Steps 0-11), Phase 1 (Steps 12-17) and Phase 2 (Steps 18-24) are complete and ran on the board. Phase 3 (different cores) is next.
+Last updated: Step 27 done: Phase 3 cores L and M on the board. `p3_bench` and `lane_demo2` print exactly what the model says, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). 56 tests pass. Phases 0-2 (Steps 0-24) and the required part of Phase 3 (Steps 25-27) are complete and ran on the board. Step 28 (3-stage core H with interrupts, optional) is next.
 
 ---
 
@@ -26,7 +26,7 @@ Each phase ends with a working system. If time runs out we present the last fini
 | **0. Base** (current, Steps 0-11 below) | one 5-stage core cleaned up, divider with freeze, parser, one 8-level order book | one core trading one stock |
 | 1. Three lanes, same parts | classifier, dispatcher, 3 FIFOs (8 msgs each), order book x3, 3 copies of the core, 3-way arbiter, mailbox, output merger | three lanes in parallel |
 | 2. Lane hardware | EMA + mean reversion (L), history buffer + MAC + momentum (M), jump detector + extended risk (H), book depths 16/8/4 | three hardware strategies |
-| 3. Core specialisation | `ema` instructions in core L (divider removed), `mac` instructions + radix-4 divider in core M, core H swapped to 3-stage with interrupts | three different cores |
+| 3. Core specialisation | `ema` instructions in core L, `mac` instructions + radix-4 divider in core M, core H swapped to 3-stage with interrupts | three different cores |
 | 4. Measure and demo | perf counters, per-lane latency, UART RX live feed (if time), final regression | numbers + live demo |
 
 Fallback order if short on time: drop UART RX live feed → radix-4 divider → interrupts (core H polls).
@@ -42,9 +42,9 @@ The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 0
 | Order book depth | **16** levels per side | **8** | **4** (since Step 18) |
 | Special hardware | EMA unit: `avg += (mid - avg) >>> k`, 1 cycle | 16-entry history buffer + MAC unit (DSP48) + slope FSM (~16 cycles) | price-jump detector: \|mid - prev\| > T → IRQ + cooldown |
 | Risk | basic (position limit) | basic (position limit) | extended, 5 rules in 1 cycle: position, max order size, price band, rate limit (token bucket), kill switch |
-| Core | **5-stage** RV32IM | **5-stage** RV32IM | **3-stage** RV32IM (based on our Lab 5B design) |
-| Custom instructions | `ema.upd rd, rs1`, `ema.rd rd` (custom-0, funct3 000/001) | `mac.clr`, `mac rs1, rs2`, `mac.rd rd` (custom-1, funct3 000/001/010) | `mret` + CSRs mstatus.MIE, mie, mtvec, mepc, mcause |
-| Divider | **none** (shifts instead) | **radix-4, ~17 cycles** | standard radix-2, ~34 cycles |
+| Core | **5-stage** RV32IM (`HAS_EMA = 1`) | **5-stage** RV32IM (`HAS_MAC = 1`, `DIV_KIND = 1`) | **5-stage** RV32IM today; **3-stage** with interrupts planned (Step 28, based on our Lab 5B design) |
+| Custom instructions | `ema.upd rd, rs1, rs2`, `ema.rd rd` (custom-0 0x0B, funct3 000/001), done Step 26 | `mac.clr`, `mac rs1, rs2`, `mac.rd rd` (custom-1 0x2B, funct3 000/001/010), done Step 26 | planned: `mret` + CSRs mstatus.MIE, mie, mip, mtvec, mepc, mcause |
+| Divider | standard radix-2, 34 cycles in EX (kept: removing it would change C code and save little) | **radix-4, 18 cycles in EX** (measured) | standard radix-2, 34 cycles in EX |
 | Multiplier | MUL kept (1 cycle, DSP) | MUL kept | MUL kept |
 
 Shared: 3-way arbiter (the core waiting longest first, then **H > L > M**; a losing core freezes 1 cycle
@@ -102,6 +102,28 @@ Step numbers carry on from Phase 1. The board is used at the end (Step 24) only.
 | 22 | risk checks on decisions: position limit (L, M); H: position, order size, price band, rate limit, kill switch in 1 cycle; limits in RISK (+0x30); SIGNAL = side + qty + price | done (50 tests): `rtl/lanes/risk_check.v` per lane in `market_regs` (FULL on lane H), new lane registers REJ (+0x2C), RATE (+0x34), POS (+0x38), every limit 0 = off after reset; `model/risk_model.py` (exact token bucket timing), `tb_risk_check` (both versions), market_regs M11, market_probe orders breaking each rule |
 | 23 | `lane_demo2`: the three strategies on the lane hardware, side by side with the software numbers | done (51 tests): `sw/programs/lane_demo2` plays the feed twice (round 1 software, round 2 the lane units + risk checks), `model/lane_demo2_ref.py`; in tb_soc, tb_top_board (twice) and the board_check self-test. Cycles per decision (average): L 63 -> 44, M 152 -> 48, H 66 -> 51 |
 | 24 | Vivado build + board run (end of Phase 2) | done: three cores + all lane hardware at 50 MHz (WNS +0.144 ns, WHS +0.048 ns, 18,422 LUTs, 9,592 FFs, 22 RAMB36, 37 DSP48, 0 latches); `lane_demo2` (1,504 bytes), `lane_demo` (1,055) and `tri_hello` (429) PASSED on the board, 2 runs each; fixed a bug in `build_board.tcl` (a file handle reused) that stopped every build since the last change of Step 17. **Phase 2 complete** |
+
+## 4d. Phase 3 steps (different cores)
+
+Step numbers carry on from Phase 2. The exact rules for every new instruction: `docs/PHASE3_SPEC.md`.
+
+| Step | What | Status |
+|---|---|---|
+| 25 | spec for `ema.*`, `mac.*` and the radix-4 divider (agreed by the team), ISS support (per-core options `ema`, `mac`, `div_penalty`), encoders, test programs | done: `docs/PHASE3_SPEC.md`, `model/rv32im_iss.py`, `model/rv32_asm.py`, `model/multi_iss.py` (per-core options), `test_iss.py` (25 cases), `gen_core_vectors.py` suites `custom_l` (15 programs), `custom_m` (14) |
+| 26 | the cores: `RISCV_CPU` parameters `HAS_EMA`, `HAS_MAC`, `DIV_KIND` (all 0 = the Phase 2 core); `hft_soc` builds L with EMA, M with MAC + radix-4, H plain; `p3_bench` | done (56 tests): `rtl/core/RISCV_CPU.v`, `rtl/core/Div_R4.v` (2 quotient bits per cycle, 18 cycles in EX, measured), tests `div_r4`, `core_custom_l`, `core_custom_m`, `core_r4`, `core_custom_freeze`; `sw/lib/custom.h`, `sw/programs/p3_bench`; 5 deliberate bugs, each caught |
+| 27 | Vivado build + board run (end of the required part of Phase 3) | done: 50 MHz met (WNS +0.172 ns, WHS +0.028 ns) for `p3_bench` and `lane_demo2`; both = model byte for byte, 2 runs each; reports in `docs/results/phase3/` |
+| 28 | core H: 3-stage pipeline (from our Lab 5B design) + interrupts from the jump detector | next (optional; the first stretch goal to drop) |
+
+Measured in `p3_bench` (simulation = board, same numbers): EMA over 64 samples 574 cycles in C, 447 with
+`ema.upd`; 32 slopes of 16 prices 4,368 cycles in C, 3,880 with `mac`; 20 divides 806 cycles on cores L / H
+(radix-2), 486 on core M (radix-4). The loops around the new instructions (loads, counters, branches) cost
+more than the maths they replace, so the gains are modest.
+
+Phase 3 decisions: the custom instructions are R-type and written in C with `.insn` (no compiler change);
+on a core without the unit they stay NOPs; `mac` goes down the pipe as a MUL and is added to the
+accumulator in MEM, so no adder sits behind the multiplier (the core's slowest path); the custom result
+shares the divider's input of the EX result mux (no extra mux level on the multiplier path); core L keeps
+its divider (the old plan removed it; nothing needs that space).
 
 Phase 2 decisions (asked at the start of Phase 2): the cores read the new hardware through lane registers
 (IND), custom instructions stay in Phase 3; core H has no interrupt in Phase 2, so the jump detector
