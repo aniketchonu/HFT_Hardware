@@ -29,7 +29,11 @@ Suites:
     custom_l  Phase 3 (docs/PHASE3_SPEC.md): directed + random programs with ema.upd /
               ema.rd, answers from an ISS made with ema=True. Only for a core built
               with the EMA unit (core L); a plain core turns them into NOPs.
-    custom_m  the same for mac.clr / mac / mac.rd (ISS with mac=True, core M)
+    custom_m  the same for mac.clr / mac / mac.rd (ISS with mac=True and core M's
+              radix-4 divide cost)
+    custom_lm custom_l + custom_m (the freeze test, which does not check exact cycles)
+    r4        programs that divide (directed div and cycle_read, smoke, 10 random) with
+              core M's radix-4 divide cost (17 extra cycles instead of 33)
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
@@ -85,10 +89,17 @@ NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 # the core's timing model lives in rv32im_iss.py (PIPE_FILL, TAKEN_PENALTY, ...)
 
 
-def core_cycles(r):
+# Phase 3: core M has the radix-4 divider (rtl/core/Div_R4.v): a divide sits in EX for
+# 18 cycles instead of 34. hft_soc.v builds the cores this way, so the three-core model
+# (and the custom_m / r4 suites) use the same options.
+R4_DIV_PENALTY = 17
+CORE_OPTS = [{"ema": True}, {"mac": True, "div_penalty": R4_DIV_PENALTY}, {}]      # cores L, M, H
+
+
+def core_cycles(r, div_penalty=DIV_PENALTY):
     """exact cycle count the core must take for an ISS RunResult"""
     return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads
-            + DIV_PENALTY * r.divs + PIPE_FILL)
+            + div_penalty * r.divs + PIPE_FILL)
 
 
 def prologue():
@@ -144,7 +155,7 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
     with open(d / "exp_mmio.txt", "w") as f:
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
-    write_cycles(d, r)
+    write_cycles(d, r, iss.div_penalty)
     for f in ("feed.hex", "check_dmem"):
         if (d / f).exists():
             (d / f).unlink()
@@ -157,15 +168,15 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
         # the sender waits until this many bytes came out of TX (the program is then
         # ready to receive; the board has a 1-byte RX register, so earlier bytes would be lost)
         (d / "rx_wait.txt").write_text(f"{tx_before_rx[0] if tx_before_rx else 0}\n")
-    return 2 * core_cycles(r) + 200      # cycle limit: twice the exact count (room for random freezes)
+    return 2 * core_cycles(r, iss.div_penalty) + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
-def write_cycles(d, r):
+def write_cycles(d, r, div_penalty=DIV_PENALTY):
     with open(d / "exp_cycles.txt", "w") as f:
-        f.write(f"{core_cycles(r)}\n")
+        f.write(f"{core_cycles(r, div_penalty)}\n")
         f.write(f"{r.mmio_reads}\n")
         f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
-                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {DIV_PENALTY} x {r.divs} divides"
+                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {div_penalty} x {r.divs} divides"
                 f" + {PIPE_FILL} pipeline fill\n")
 
 
@@ -1036,7 +1047,7 @@ def compiled_tri(name, rebuild, feed=None):
         prog = load_hex_words(OUT / name / "imem.hex")
         dmem = load_hex_words(OUT / name / "dmem.hex")
         print(f"{name}: saved program, answers re-made by the three-core model (--rebuild-c to recompile)")
-    sim = TriCore([(prog, dmem)] * 3, feed=feed).run()
+    sim = TriCore([(prog, dmem)] * 3, feed=feed, options=CORE_OPTS).run()
     d = OUT / name
     for i, sub in enumerate(("", "m", "h")):
         c = sim.cores[i]
@@ -1072,7 +1083,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -1094,8 +1105,9 @@ def main():
     write_list("all", [e for e in directed if e[0] not in TIMING_READERS] + entries)
 
     # Phase 3 custom instructions: answers from an ISS with the unit switched on
-    for suite, progs, kind, opts in (("custom_l", CUSTOM_L, "l", {"ema": True}),
-                                     ("custom_m", CUSTOM_M, "m", {"mac": True})):
+    custom_lm = []
+    for suite, progs, kind, opts in (("custom_l", CUSTOM_L, "l", CORE_OPTS[0]),
+                                     ("custom_m", CUSTOM_M, "m", CORE_OPTS[1])):
         for old in OUT.glob(f"c{kind}_rand_*"):
             shutil.rmtree(old)
         lst = []
@@ -1104,7 +1116,26 @@ def main():
             lst.append((name, emit(name, prog, dmem, opts=opts)))
         lst += [(name, emit(name, prog, dmem, opts=opts)) for name, prog, dmem in custom_random(kind, 10, a.seed)]
         write_list(suite, lst)
+        custom_lm += lst
         print(f"{suite}: {len(lst)} programs")
+    write_list("custom_lm", custom_lm)          # both, for the freeze test (no exact cycle check there)
+
+    # radix-4 divider (core M): the programs that divide, with core M's divide cost
+    for old in OUT.glob("r4_*"):
+        shutil.rmtree(old)
+    r4 = []
+    for name, fn in DIRECTED:
+        if name in ("div", "cycle_read"):
+            prog, dmem = fn()
+            r4.append(("r4_" + name, emit("r4_" + name, prog, dmem, opts=CORE_OPTS[1])))
+    for name, prog, dmem in random_programs(10, a.seed, a.length):
+        r4.append(("r4_" + name, emit("r4_" + name, prog, dmem, opts=CORE_OPTS[1])))
+    if (OUT / "smoke" / "imem.hex").exists():           # the C smoke program: every DIV/REM corner case
+        r4.append(("r4_smoke", emit("r4_smoke", load_hex_words(OUT / "smoke" / "imem.hex"),
+                                    load_hex_words(OUT / "smoke" / "dmem.hex"), max_steps=5_000_000,
+                                    must_pass=True, opts=CORE_OPTS[1])))
+    write_list("r4", r4)
+    print(f"r4: {len(r4)} programs")
 
     if not a.no_smoke:
         limit = compiled("smoke", a.rebuild_c)
@@ -1116,6 +1147,7 @@ def main():
     tri = compiled_tri("tri_hello", a.rebuild_c, feed=demo_feed())
     ldemo = compiled_tri("lane_demo", a.rebuild_c, feed=demo_feed())
     ldemo2 = compiled_tri("lane_demo2", a.rebuild_c, feed=demo_feed())
+    p3 = compiled_tri("p3_bench", a.rebuild_c)                    # Phase 3: C vs the new instructions
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -1140,6 +1172,8 @@ def main():
         soc.append(("lane_demo", ldemo, 7))
     if ldemo2:
         soc.append(("lane_demo2", ldemo2, 7))
+    if p3:
+        soc.append(("p3_bench", p3, 7))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 
