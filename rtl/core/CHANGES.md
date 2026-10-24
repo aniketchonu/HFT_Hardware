@@ -224,6 +224,30 @@ changes make that work for loads too:
 Every waiting cycle adds exactly one cycle. With `ext_freeze` at 0 (one core, Phase 0 programs)
 nothing changes: same results, same cycle counts.
 
+## Phase 3: three different cores (docs/PHASE3_SPEC.md)
+
+`RISCV_CPU` got three parameters. All 0 is exactly the Phase 2 core (same results, same
+cycles); `hft_soc.v` sets them per core.
+
+| Parameter | Core | What it adds |
+|---|---|---|
+| `HAS_EMA = 1` | L | `ema.upd rd, rs1, rs2` / `ema.rd rd` (custom-0, 0x0B): register `ema_avg`, updated when `ema.upd` leaves EX |
+| `HAS_MAC = 1` | M | `mac.clr` / `mac rs1, rs2` / `mac.rd rd` (custom-1, 0x2B): `mac` goes down the pipe as a MUL; `mac_acc` is updated when `mac` / `mac.clr` leaves MEM; `mac.rd` in EX adds the one in MEM, so no adder sits behind the multiplier |
+| `DIV_KIND = 1` | M | `div_r4` (`Div_R4.v`): 2 quotient bits per cycle, a divide sits in EX for 18 cycles instead of 34 (17 extra instead of 33) |
+
+How it works:
+- Decode is next to `Control` in `RISCV_CPU.v`: `Control` still turns the custom opcodes into
+  NOPs, and a core without the unit keeps that. With the unit, the instruction writes rd like an
+  R-type ALU op, so forwarding needs nothing new.
+- The kind of custom instruction (`ex_ck`, `mem_ck`) follows it down the pipe with the same
+  flush / freeze rules as `ID_EX` / `EX_MEM`: a flushed one never changes the state, a frozen one
+  changes it exactly once.
+- The custom result shares the divider's input of the `EX_ALU_Result` mux, so the ALU result
+  (the multiplier, the slowest path) goes through no more mux levels than before.
+
+Tests: `core_custom_l`, `core_custom_m`, `core_r4`, `core_custom_freeze`, `div_r4`, and
+`p3_bench` in `soc` (all three cores). Not yet checked: Vivado timing and the board.
+
 ## Known gaps (fixed in later steps, the tests already know about them)
 
 - 50 MHz timing: see `docs/TIMING_LOG.md`. The path left with the multiplier in it is
