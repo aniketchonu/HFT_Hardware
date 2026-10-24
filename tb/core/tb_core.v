@@ -55,6 +55,11 @@
 `timescale 1ns/1ps
 
 module tb_core;
+    // Phase 3 core options (docs/PHASE3_SPEC.md), passed to RISCV_CPU; all 0 = Phase 2 core.
+    // scripts/run_tests.py sets them with the test's "params" (e.g. custom_l needs HAS_EMA=1).
+    parameter HAS_EMA  = 0;
+    parameter HAS_MAC  = 0;
+    parameter DIV_KIND = 0;
     localparam T        = 10;
     localparam IWORDS   = 4096;            // 16 KB
     localparam DWORDS   = 4096;            // 16 KB
@@ -83,7 +88,7 @@ module tb_core;
     reg  [31:0] mmio_rd;
     reg         ext_freeze = 0;
 
-    RISCV_CPU dut (
+    RISCV_CPU #(.HAS_EMA(HAS_EMA), .HAS_MAC(HAS_MAC), .DIV_KIND(DIV_KIND)) dut (
         .clk(clk), .rst_n(rst_n),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),

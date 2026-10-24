@@ -204,7 +204,11 @@ TESTS = [
              "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v"]},
     {"name": "div_unit",
      "about": "divider: spec corner cases, exactly 33 cycles start->done every time, result held until ack, 30000 random",
-     "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v"], "inc": ["rtl/core"]},
+     "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v", "rtl/core/Div_R4.v"], "inc": ["rtl/core"]},
+    {"name": "div_r4",
+     "about": "Phase 3 radix-4 divider (core M): same checks as div_unit, exactly 17 cycles start->done, 100000 random",
+     "tb": "tb/core/tb_div_unit.v", "src": ["rtl/core/Div_Unit.v", "rtl/core/Div_R4.v"], "inc": ["rtl/core"],
+     "params": {"DIV_KIND": 1}},
     {"name": "core_directed",
      "about": "core vs ISS: 14 hand-written programs (forwarding, flush, branch to next, x0, MMIO, CSR, divide, cycle counter...)",
      "pre": [CORE_VECTORS],
@@ -252,6 +256,27 @@ TESTS = [
      "pre": [TRI_VECTORS],
      "tb": "tb/top/tb_tri_core.v", "src": CORE_SRC + ["rtl/mem/shared_ram.v", "rtl/mem/arbiter3.v"],
      "inc": ["rtl/core"]},
+    {"name": "core_custom_l",
+     "about": "Phase 3 core L (HAS_EMA=1) vs ISS: 5 directed + 10 random programs with ema.upd / ema.rd, exact cycles",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=custom_l"],
+     "params": {"HAS_EMA": 1}},
+    {"name": "core_custom_m",
+     "about": "Phase 3 core M (HAS_MAC=1, radix-4 divider) vs ISS: 4 directed + 10 random programs with mac.*, exact cycles",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=custom_m"],
+     "params": {"HAS_MAC": 1, "DIV_KIND": 1}},
+    {"name": "core_r4",
+     "about": "Phase 3 core M (radix-4 divider) vs ISS: the divide programs (directed div, cycle_read, smoke, 10 random), 17 cycles per divide",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"], "plusargs": ["SUITE=r4"],
+     "params": {"HAS_MAC": 1, "DIV_KIND": 1}},
+    {"name": "core_custom_freeze",
+     "about": "Phase 3 cores L and M: the custom_l and custom_m programs again with random pipeline freezes (30%)",
+     "pre": [CORE_VECTORS],
+     "tb": "tb/core/tb_core.v", "src": CORE_SRC, "inc": ["rtl/core"],
+     "plusargs": ["SUITE=custom_lm", "FREEZE=30", "SEED=11"],
+     "params": {"HAS_EMA": 1, "HAS_MAC": 1, "DIV_KIND": 1}},
     {"name": "core_freeze",
      "about": "core vs ISS: all 53 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change",
      "pre": [CORE_VECTORS],
@@ -334,7 +359,8 @@ def run_test(t):
         steps = [
             [tool(VIVADO, "xvlog")] + incs + files,
             # -mt off: xelab's multi-threaded compile crashes on some Windows setups
-            [tool(VIVADO, "xelab"), "-mt", "off", "-debug", "off", top, "-s", top + "_sim"],
+            [tool(VIVADO, "xelab"), "-mt", "off", "-debug", "off", top, "-s", top + "_sim"]
+            + [x for k, v in t.get("params", {}).items() for x in ("-generic_top", f"{k}={v}")],
             # VECDIR is relative so paths with spaces don't matter: build/xsim/<name> -> SI
             [tool(VIVADO, "xsim"), top + "_sim", "-R", "-testplusarg", "VECDIR=../../../tb/vectors"] + plus,
         ]
@@ -355,7 +381,9 @@ def run_test(t):
         SIM_DIR.mkdir(parents=True, exist_ok=True)
         vvp = SIM_DIR / f"{t['name']}.vvp"
         incs = [x for d in ["rtl/include"] + t.get("inc", []) for x in ("-I", d)]
-        comp = ["iverilog", "-g2001", "-Wall"] + incs + ["-o", str(vvp), t["tb"]] + t["src"]
+        top = Path(t["tb"]).stem
+        params = [f"-P{top}.{k}={v}" for k, v in t.get("params", {}).items()]   # Phase 3 core options
+        comp = ["iverilog", "-g2001", "-Wall"] + incs + params + ["-o", str(vvp), t["tb"]] + t["src"]
         code, out, _ = run(comp)
         log.append(f"$ {' '.join(comp)}\n{out}")
         if code != 0:
@@ -411,6 +439,11 @@ def write_vivado_tcl(check=False):
             f"set_property -name {{xsim.simulate.xsim.more_options}} -value \"-testplusarg VECDIR=$vecdir"
             + "".join(f" -testplusarg {pa}" for pa in t.get("plusargs", [])) + "\" "
             f"-objects [get_filesets {name}]",
+        ]
+        if t.get("params"):
+            lines.append(f"set_property generic {{{' '.join(f'{k}={v}' for k, v in t['params'].items())}}} "
+                         f"-objects [get_filesets {name}]")
+        lines += [
             "",
         ]
     first = next(("sim_" + t["name"] for t in TESTS if "tb" in t), None)

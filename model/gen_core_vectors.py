@@ -26,6 +26,14 @@ Suites:
     bench     the 5 C benchmarks, sw/programs/benchmarks (add, sub, sort, fib, xor;
               Step 7). Saved copy used, like smoke.
     all       directed + random together (the freeze test runs this one)
+    custom_l  Phase 3 (docs/PHASE3_SPEC.md): directed + random programs with ema.upd /
+              ema.rd, answers from an ISS made with ema=True. Only for a core built
+              with the EMA unit (core L); a plain core turns them into NOPs.
+    custom_m  the same for mac.clr / mac / mac.rd (ISS with mac=True and core M's
+              radix-4 divide cost)
+    custom_lm custom_l + custom_m (the freeze test, which does not check exact cycles)
+    r4        programs that divide (directed div and cycle_read, smoke, 10 random) with
+              core M's radix-4 divide cost (17 extra cycles instead of 33)
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
@@ -55,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                   # noqa: E402
 from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP, I,   # noqa: E402
                       r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
+from rv32_asm import ema_upd, ema_rd, mac_clr, mac, mac_rd                         # noqa: E402
 from rv32im_iss import (ISS, load_hex_words, PIPE_FILL, TAKEN_PENALTY,  # noqa: E402
                         MMIO_READ_PENALTY, DIV_PENALTY)
 from multi_iss import TriCore                                            # noqa: E402
@@ -80,10 +89,17 @@ NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 # the core's timing model lives in rv32im_iss.py (PIPE_FILL, TAKEN_PENALTY, ...)
 
 
-def core_cycles(r):
+# Phase 3: core M has the radix-4 divider (rtl/core/Div_R4.v): a divide sits in EX for
+# 18 cycles instead of 34. hft_soc.v builds the cores this way, so the three-core model
+# (and the custom_m / r4 suites) use the same options.
+R4_DIV_PENALTY = 17
+CORE_OPTS = [{"ema": True}, {"mac": True, "div_penalty": R4_DIV_PENALTY}, {}]      # cores L, M, H
+
+
+def core_cycles(r, div_penalty=DIV_PENALTY):
     """exact cycle count the core must take for an ISS RunResult"""
     return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads
-            + DIV_PENALTY * r.divs + PIPE_FILL)
+            + div_penalty * r.divs + PIPE_FILL)
 
 
 def prologue():
@@ -98,14 +114,15 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False, feed=None):
+def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False, feed=None, opts=None):
     """run prog on the ISS and write the vector folder. Returns the cycle limit.
     rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them.
     must_pass: the program checks itself (C programs); exit code must be 0.
     feed: market feed words: the ISS models the feed unit + order book (Step 10), and
     the folder gets feed.hex (loaded into the feed memory by tb_soc / the board build)
-    and check_dmem (tb_soc also compares all of D-BRAM with the model)."""
-    iss = ISS(prog, dmem)
+    and check_dmem (tb_soc also compares all of D-BRAM with the model).
+    opts: ISS options for a Phase 3 core, e.g. {"ema": True} (docs/PHASE3_SPEC.md)."""
+    iss = ISS(prog, dmem, **(opts or {}))
     if feed is not None:
         iss.attach_market(feed)
     if rx_bytes is not None:
@@ -138,7 +155,7 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
     with open(d / "exp_mmio.txt", "w") as f:
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
-    write_cycles(d, r)
+    write_cycles(d, r, iss.div_penalty)
     for f in ("feed.hex", "check_dmem"):
         if (d / f).exists():
             (d / f).unlink()
@@ -151,15 +168,15 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
         # the sender waits until this many bytes came out of TX (the program is then
         # ready to receive; the board has a 1-byte RX register, so earlier bytes would be lost)
         (d / "rx_wait.txt").write_text(f"{tx_before_rx[0] if tx_before_rx else 0}\n")
-    return 2 * core_cycles(r) + 200      # cycle limit: twice the exact count (room for random freezes)
+    return 2 * core_cycles(r, iss.div_penalty) + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
-def write_cycles(d, r):
+def write_cycles(d, r, div_penalty=DIV_PENALTY):
     with open(d / "exp_cycles.txt", "w") as f:
-        f.write(f"{core_cycles(r)}\n")
+        f.write(f"{core_cycles(r, div_penalty)}\n")
         f.write(f"{r.mmio_reads}\n")
         f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
-                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {DIV_PENALTY} x {r.divs} divides"
+                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {div_penalty} x {r.divs} divides"
                 f" + {PIPE_FILL} pipeline fill\n")
 
 
@@ -687,6 +704,178 @@ TIMING_READERS = {"cycle_read"}
 
 
 # ============================================================================
+# Phase 3 custom instructions (docs/PHASE3_SPEC.md): directed programs.
+# Every program stores what it saw to D-BRAM, so exp_dmem.hex checks each step,
+# not only the last register values.
+# ============================================================================
+def c_ema_basic():
+    """first sample with k = 0, then k = 1, 15, a negative step, k from rs2[3:0] only, ema.rd, rd = x0"""
+    p = prologue()
+    steps = [(1000 << 8, 0), (2000 << 8, 1), (500 << 8, 1), (0, 2), (0x01FFFFFF, 15), (7, 0x12), (12345, 4)]
+    for i, (x, k) in enumerate(steps):
+        p += li(1, x) + li(2, k) + [ema_upd(3, 1, 2), store("sw", 3, DBASE, 4 * i)]
+    p += [ema_rd(4), store("sw", 4, DBASE, 0x40)]
+    p += li(1, 99) + [i_op("addi", 2, 0, 0), ema_upd(0, 1, 2), ema_rd(5), store("sw", 5, DBASE, 0x44)]
+    return p + epilogue(5), []
+
+
+def c_ema_fwd():
+    """the ema result used at distance 1, 2 and 3; ema.upd reading registers written just before"""
+    p = prologue() + li(1, 4000) + [i_op("addi", 2, 0, 0), ema_upd(0, 1, 2)]
+    p += [i_op("addi", 1, 0, 1000), i_op("addi", 2, 0, 2), ema_upd(3, 1, 2), r_op("add", 4, 3, 3)]  # dist 1
+    p += [ema_upd(5, 0, 2), NOP, r_op("sub", 6, 0, 5)]                                            # dist 2
+    p += [ema_rd(7), NOP, NOP, r_op("xor", 8, 7, 4)]                                              # dist 3
+    p += [ema_upd(9, 4, 2), ema_upd(10, 9, 2), ema_rd(11), r_op("add", 12, 11, 10)]               # chain
+    p += [ema_rd(13), store("sw", 13, DBASE, 0), ema_upd(14, 13, 2), branch("beq", 14, 13, 8),
+          i_op("addi", 15, 0, 1)]                                                                  # store, branch
+    for i, r in enumerate((3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15)):
+        p += [store("sw", r, DBASE, 4 + 4 * i)]
+    return p + epilogue(12), []
+
+
+def c_ema_loaduse():
+    """the sample and k come from loads right before ema.upd (load-use stall)"""
+    p = prologue()
+    for i in range(4):
+        p += [load("lw", 1, DBASE, 8 * i), load("lw", 2, DBASE, 8 * i + 4), ema_upd(3, 1, 2),
+              store("sw", 3, DBASE, 0x100 + 4 * i)]
+    p += [load("lw", 1, DBASE, 0), ema_upd(4, 1, 0), load("lbu", 2, DBASE, 4), ema_upd(5, 4, 2)]
+    p += [store("sw", 4, DBASE, 0x120), store("sw", 5, DBASE, 0x124)]
+    return p + epilogue(5), [256000, 0, 512000, 1, 0, 3, 0xFFFFF000, 15]
+
+
+def c_ema_flush():
+    """ema.upd in the 2 slots behind a taken branch / jal / jalr is flushed and must not change avg;
+    an ema.upd as a branch target does run"""
+    p = prologue() + li(1, 8000) + [i_op("addi", 2, 0, 0), ema_upd(0, 1, 2)] + li(6, 1 << 30)
+    p += [branch("beq", 0, 0, 12), ema_upd(3, 6, 2), ema_upd(3, 6, 2), ema_rd(4), store("sw", 4, DBASE, 0)]
+    p += [jal(7, 12), ema_upd(3, 6, 2), ema_rd(3), ema_rd(5), store("sw", 5, DBASE, 4)]
+    p += li(8, 0) + [auipc(8, 0), i_op("addi", 8, 8, 20), jalr(9, 8, 0), ema_upd(3, 6, 2), ema_upd(3, 6, 2),
+                     ema_rd(10), store("sw", 10, DBASE, 8)]
+    p += [i_op("addi", 2, 0, 1), branch("bne", 0, 0, 8), ema_upd(11, 0, 2), ema_rd(12),     # not taken: runs
+          store("sw", 12, DBASE, 12)]
+    p += [branch("beq", 0, 0, 8), ema_upd(13, 6, 0), ema_upd(13, 0, 2), store("sw", 13, DBASE, 16)]  # target
+    return p + epilogue(13), []
+
+
+def c_ema_freeze():
+    """ema.upd next to a divide (34-cycle freeze) and MMIO loads (1-cycle stall): exactly one update each"""
+    p = prologue() + li(1, 1 << 20) + [i_op("addi", 2, 0, 1), i_op("addi", 5, 0, 7)]
+    p += [r_op("div", 6, 1, 5), ema_upd(3, 1, 2), store("sw", 3, DBASE, 0)]          # behind a divide
+    p += [ema_upd(3, 0, 2), r_op("div", 7, 3, 5), store("sw", 3, DBASE, 4)]          # in front of a divide
+    p += [ema_upd(3, 1, 2), r_op("divu", 8, 3, 5), ema_rd(9), r_op("add", 10, 9, 8)]  # divide uses the result
+    p += [load("lw", 11, MMIO, ID_OFF), ema_upd(12, 11, 2), store("sw", 12, DBASE, 8)]  # MMIO read -> ema
+    p += [ema_upd(12, 1, 2), load("lw", 13, MMIO, ID_OFF), ema_rd(14), store("sw", 14, DBASE, 12)]
+    p += [ema_upd(15, 0, 0), store("sb", 15, MMIO, TX_OFF), ema_rd(16), store("sw", 16, DBASE, 16)]
+    p += [store("sw", 10, DBASE, 20)]
+    return p + epilogue(16), []
+
+
+def c_mac_basic():
+    """clear, three macs in a row, extremes (INT_MIN x -1, -1 x -1, wrap), clear again, rd = x0"""
+    INT_MIN, M1 = 0x80000000, 0xFFFFFFFF
+    p = prologue() + [mac_clr(), mac_rd(1), store("sw", 1, DBASE, 0)]
+    p += li(2, 3) + li(3, 4) + [mac(2, 3), mac(2, 3), mac(2, 3), mac_rd(4), store("sw", 4, DBASE, 4)]
+    pairs = [(INT_MIN, M1), (M1, M1), (0x7FFFFFFF, 2), (0x7FFFFFFF, 0x7FFFFFFF), (0, M1), (0x12345678, 0x9ABCDEF0)]
+    for i, (a, b) in enumerate(pairs):
+        p += li(2, a) + li(3, b) + [mac(2, 3), mac_rd(5), store("sw", 5, DBASE, 8 + 4 * i)]
+    p += [mac_rd(0), r_op("add", 6, 0, 0), mac_clr(), mac_rd(7), store("sw", 7, DBASE, 0x40)]
+    p += li(2, 5) + [mac(2, 2), mac(2, 0), mac(0, 2), mac_rd(8), store("sw", 8, DBASE, 0x44)]
+    return p + epilogue(8), []
+
+
+def c_mac_rd_next():
+    """mac.rd right after mac, operands written just before mac, result used at once"""
+    p = prologue() + [mac_clr()]
+    p += [i_op("addi", 1, 0, 6), i_op("addi", 2, 0, 7), mac(1, 2), mac_rd(3), r_op("add", 4, 3, 3)]
+    p += [r_op("add", 1, 3, 3), mac(1, 1), mac_rd(5), mac(5, 2), mac_rd(6), r_op("sub", 7, 6, 5)]
+    p += [mac(1, 2), NOP, mac_rd(8), mac(8, 8), NOP, NOP, mac_rd(9)]
+    p += [load("lw", 10, DBASE, 0), mac(10, 10), mac_rd(11), store("sw", 11, DBASE, 4)]       # load-use
+    p += [mac_rd(12), branch("beq", 12, 11, 8), i_op("addi", 13, 0, 1)]                       # branch on it
+    for i, r in enumerate((3, 4, 5, 6, 7, 8, 9, 12, 13)):
+        p += [store("sw", r, DBASE, 8 + 4 * i)]
+    return p + epilogue(9), [0xFFFFFFFD]
+
+
+def c_mac_flush():
+    """mac / mac.clr in flushed slots must not change acc"""
+    p = prologue() + [mac_clr()] + li(1, 10) + li(2, 1000) + [mac(1, 1)]
+    p += [branch("beq", 0, 0, 12), mac(2, 2), mac_clr(), mac_rd(3), store("sw", 3, DBASE, 0)]
+    p += [jal(4, 12), mac_clr(), mac(2, 2), mac_rd(5), store("sw", 5, DBASE, 4)]
+    p += [branch("bne", 0, 0, 8), mac(1, 1), mac_rd(6), store("sw", 6, DBASE, 8)]            # not taken: runs
+    p += [branch("beq", 0, 0, 8), mac_clr(), mac(1, 2), mac_rd(7), store("sw", 7, DBASE, 12)]  # target runs
+    return p + epilogue(7), []
+
+
+def c_mac_freeze():
+    """mac next to divides and MMIO loads: exactly one add each"""
+    p = prologue() + [mac_clr()] + li(1, 100) + [i_op("addi", 2, 0, 7)]
+    p += [r_op("div", 3, 1, 2), mac(3, 2), mac_rd(4), store("sw", 4, DBASE, 0)]     # behind a divide
+    p += [mac(1, 2), r_op("rem", 5, 1, 2), mac_rd(6), store("sw", 6, DBASE, 4)]     # in front of a divide
+    p += [mac(1, 1), mac_rd(7), r_op("divu", 8, 7, 2), store("sw", 8, DBASE, 8)]
+    p += [load("lw", 9, MMIO, ID_OFF), mac(9, 2), mac_rd(10), store("sw", 10, DBASE, 12)]
+    p += [mac(2, 2), load("lw", 11, MMIO, ID_OFF), mac_rd(12), store("sw", 12, DBASE, 16)]
+    p += [mac(2, 2), store("sb", 2, MMIO, TX_OFF), mac_rd(13), store("sw", 13, DBASE, 20)]
+    return p + epilogue(13), []
+
+
+CUSTOM_L = [("c_ema_basic", c_ema_basic), ("c_ema_fwd", c_ema_fwd), ("c_ema_loaduse", c_ema_loaduse),
+            ("c_ema_flush", c_ema_flush), ("c_ema_freeze", c_ema_freeze)]
+CUSTOM_M = [("c_mac_basic", c_mac_basic), ("c_mac_rd_next", c_mac_rd_next), ("c_mac_flush", c_mac_flush),
+            ("c_mac_freeze", c_mac_freeze)]
+
+
+def custom_random(kind, n, seed, length=200):
+    """random programs with the custom instructions mixed into ALU ops, loads/stores,
+    divides, MMIO reads and short forward branches. kind "l" (ema) or "m" (mac).
+    Sources are usually recent results, so the custom ops sit in forwarding paths."""
+    out = []
+    for i in range(n):
+        rng = random.Random(seed * 100_003 + 50_000 + i + (0 if kind == "l" else 1000))
+        p = prologue()
+        for r in range(1, 29):
+            p += li(r, rng.choice(EDGE) if rng.random() < 0.3 else rng.getrandbits(32))
+        recent = [1, 2, 3]
+
+        def src():
+            return rng.choice(recent) if rng.random() < 0.7 else rng.randint(0, 28)
+
+        def custom(rd):
+            if kind == "l":
+                return ema_upd(rd, src(), src()) if rng.random() < 0.75 else ema_rd(rd)
+            x = rng.random()
+            return mac(src(), src()) if x < 0.6 else (mac_rd(rd) if x < 0.93 else mac_clr())
+
+        body = [] if kind == "l" else [mac_clr()]
+        while len(body) < length:
+            rd = rng.randint(1, 28)
+            x = rng.random()
+            if x < 0.35:
+                body.append(custom(rd))
+            elif x < 0.6:
+                body.append(r_op(rng.choice(NO_DIV), rd, src(), src()))
+            elif x < 0.7:
+                body.append(load("lw", rd, DBASE, 4 * rng.randrange(256)))
+            elif x < 0.78:
+                body.append(store("sw", src(), DBASE, 4 * rng.randrange(256)))
+            elif x < 0.82:
+                body.append(r_op(rng.choice(["div", "divu", "rem", "remu"]), rd, src(), src()))
+            elif x < 0.86:
+                body.append(load("lw", rd, MMIO, ID_OFF))
+            elif x < 0.95:                                   # forward branch over 1-2 instructions
+                skip = rng.randint(1, 2)
+                body.append(branch(rng.choice(list(BRANCHES)), src(), src(), 4 * (skip + 1)))
+                body += [custom(rng.randint(1, 28)) for _ in range(skip)]
+            else:
+                body.append(i_op("addi", rd, src(), rng.randint(-2048, 2047)))
+            recent = (recent + [rd])[-3:]
+        dmem = [rng.getrandbits(32) for _ in range(256)]
+        p += body + [ema_rd(28) if kind == "l" else mac_rd(28)]
+        out.append((f"c{kind}_rand_{i:02d}", p + epilogue(28), dmem))
+    return out
+
+
+# ============================================================================
 # random programs
 # ============================================================================
 EDGE = [0, 1, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x00008000, 0xFFFF7FFF, 0x0000FFFF]
@@ -858,7 +1047,7 @@ def compiled_tri(name, rebuild, feed=None):
         prog = load_hex_words(OUT / name / "imem.hex")
         dmem = load_hex_words(OUT / name / "dmem.hex")
         print(f"{name}: saved program, answers re-made by the three-core model (--rebuild-c to recompile)")
-    sim = TriCore([(prog, dmem)] * 3, feed=feed).run()
+    sim = TriCore([(prog, dmem)] * 3, feed=feed, options=CORE_OPTS).run()
     d = OUT / name
     for i, sub in enumerate(("", "m", "h")):
         c = sim.cores[i]
@@ -894,7 +1083,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -915,6 +1104,39 @@ def main():
     # freezes change the cycle count, so those values would differ on purpose)
     write_list("all", [e for e in directed if e[0] not in TIMING_READERS] + entries)
 
+    # Phase 3 custom instructions: answers from an ISS with the unit switched on
+    custom_lm = []
+    for suite, progs, kind, opts in (("custom_l", CUSTOM_L, "l", CORE_OPTS[0]),
+                                     ("custom_m", CUSTOM_M, "m", CORE_OPTS[1])):
+        for old in OUT.glob(f"c{kind}_rand_*"):
+            shutil.rmtree(old)
+        lst = []
+        for name, fn in progs:
+            prog, dmem = fn()
+            lst.append((name, emit(name, prog, dmem, opts=opts)))
+        lst += [(name, emit(name, prog, dmem, opts=opts)) for name, prog, dmem in custom_random(kind, 10, a.seed)]
+        write_list(suite, lst)
+        custom_lm += lst
+        print(f"{suite}: {len(lst)} programs")
+    write_list("custom_lm", custom_lm)          # both, for the freeze test (no exact cycle check there)
+
+    # radix-4 divider (core M): the programs that divide, with core M's divide cost
+    for old in OUT.glob("r4_*"):
+        shutil.rmtree(old)
+    r4 = []
+    for name, fn in DIRECTED:
+        if name in ("div", "cycle_read"):
+            prog, dmem = fn()
+            r4.append(("r4_" + name, emit("r4_" + name, prog, dmem, opts=CORE_OPTS[1])))
+    for name, prog, dmem in random_programs(10, a.seed, a.length):
+        r4.append(("r4_" + name, emit("r4_" + name, prog, dmem, opts=CORE_OPTS[1])))
+    if (OUT / "smoke" / "imem.hex").exists():           # the C smoke program: every DIV/REM corner case
+        r4.append(("r4_smoke", emit("r4_smoke", load_hex_words(OUT / "smoke" / "imem.hex"),
+                                    load_hex_words(OUT / "smoke" / "dmem.hex"), max_steps=5_000_000,
+                                    must_pass=True, opts=CORE_OPTS[1])))
+    write_list("r4", r4)
+    print(f"r4: {len(r4)} programs")
+
     if not a.no_smoke:
         limit = compiled("smoke", a.rebuild_c)
         write_list("smoke", [("smoke", limit)] if limit else [])
@@ -925,6 +1147,7 @@ def main():
     tri = compiled_tri("tri_hello", a.rebuild_c, feed=demo_feed())
     ldemo = compiled_tri("lane_demo", a.rebuild_c, feed=demo_feed())
     ldemo2 = compiled_tri("lane_demo2", a.rebuild_c, feed=demo_feed())
+    p3 = compiled_tri("p3_bench", a.rebuild_c)                    # Phase 3: C vs the new instructions
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -949,6 +1172,8 @@ def main():
         soc.append(("lane_demo", ldemo, 7))
     if ldemo2:
         soc.append(("lane_demo2", ldemo2, 7))
+    if p3:
+        soc.append(("p3_bench", p3, 7))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

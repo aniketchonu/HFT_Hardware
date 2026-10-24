@@ -73,7 +73,10 @@ module hft_soc #(
         for (g = 0; g < 3; g = g + 1) begin : c
             wire core_rst_n = rst_n && core_on[g];
 
-            RISCV_CPU cpu (
+            // Phase 3 (docs/PHASE3_SPEC.md): three different cores.
+            //   core L (g = 0): ema.upd / ema.rd     core M (g = 1): mac.* + radix-4 divider
+            //   core H (g = 2): the plain RV32IM core
+            RISCV_CPU #(.HAS_EMA(g == 0 ? 1 : 0), .HAS_MAC(g == 1 ? 1 : 0), .DIV_KIND(g == 1 ? 1 : 0)) cpu (
                 .clk(clk), .rst_n(core_rst_n),
                 .imem_raddr(imem_raddr[32*g +: 32]), .imem_rdata(imem_rdata[32*g +: 32]),
                 .dmem_raddr(dmem_raddr[32*g +: 32]), .dmem_addr(dmem_addr[32*g +: 32]),

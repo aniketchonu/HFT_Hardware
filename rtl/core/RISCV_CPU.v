@@ -6,10 +6,18 @@
 //     fixed and known (Step 3)
 //   - one freeze signal holds the whole pipeline (MMIO read stall, ext_freeze)
 //   - notes on every change: rtl/core/CHANGES.md
+//   - Phase 3 options (docs/PHASE3_SPEC.md), all 0 by default = the Phase 2 core:
+//       HAS_EMA  1: custom-0 ema.upd / ema.rd  (core L)
+//       HAS_MAC  1: custom-1 mac.clr / mac / mac.rd  (core M)
+//       DIV_KIND 0: div_unit (radix-2, 34 cycles in EX)  1: div_r4 (radix-4, 18 cycles in EX)
 // ============================================================================
 `include "SYSTEM_DEF.vh"
 
-module RISCV_CPU (
+module RISCV_CPU #(
+    parameter HAS_EMA  = 0,
+    parameter HAS_MAC  = 0,
+    parameter DIV_KIND = 0
+) (
     input  wire        clk,
     input  wire        rst_n,
     // ----- Instruction BRAM (synchronous read, 1 cycle) -----
@@ -145,6 +153,38 @@ module RISCV_CPU (
     assign ID_Funct3   = ID_Instr[14:12];
 
     // -----------------------------------------------------------------------
+    // Phase 3 custom instructions (docs/PHASE3_SPEC.md). Decoded here, next to
+    // Control: Control turns these opcodes into NOPs, and a core without the unit
+    // keeps that. With the unit, the instruction writes rd like an R-type ALU op
+    // (Reg_w = 1, WB_sel = ALU result, sources = registers, so forwarding works as
+    // usual). mac is sent to EX as a MUL (ALU_op R-type, funct7 1, funct3 0): the
+    // product goes down the pipeline in the ALU result and is added to acc in MEM,
+    // so no adder sits behind the multiplier (the slowest path of the core).
+    // -----------------------------------------------------------------------
+    localparam CK_NONE = 3'd0, CK_EMA_UPD = 3'd1, CK_EMA_RD = 3'd2,
+               CK_MAC_CLR = 3'd3, CK_MAC = 3'd4, CK_MAC_RD = 3'd5;
+    wire id_c0 = (HAS_EMA != 0) && (Opcode == 7'b0001011) && (ID_Funct7 == 7'd0);
+    wire id_c1 = (HAS_MAC != 0) && (Opcode == 7'b0101011) && (ID_Funct7 == 7'd0);
+    reg  [2:0] id_ck;
+    always @(*) begin
+        id_ck = CK_NONE;
+        if (id_c0 && ID_Funct3 == 3'd0) id_ck = CK_EMA_UPD;
+        if (id_c0 && ID_Funct3 == 3'd1) id_ck = CK_EMA_RD;
+        if (id_c1 && ID_Funct3 == 3'd0) id_ck = CK_MAC_CLR;
+        if (id_c1 && ID_Funct3 == 3'd1) id_ck = CK_MAC;
+        if (id_c1 && ID_Funct3 == 3'd2) id_ck = CK_MAC_RD;
+    end
+    wire       id_ck_wr  = (id_ck == CK_EMA_UPD) || (id_ck == CK_EMA_RD) || (id_ck == CK_MAC_RD);
+    wire       id_ck_mul = (id_ck == CK_MAC);
+    wire       ID_Reg_w_x  = ID_Reg_w || id_ck_wr;
+    wire [1:0] ID_ALU_op_x = id_ck_mul ? `ALU_OP_R_TYPE : ID_ALU_op;
+    wire [6:0] ID_Funct7_x = id_ck_mul ? 7'd1 : ID_Funct7;
+    wire [2:0] ID_Funct3_x = id_ck_mul ? 3'd0 : ID_Funct3;
+
+    // the kind follows the instruction: ID -> EX (same flush / freeze as ID_EX) -> MEM
+    reg  [2:0] ex_ck, mem_ck;
+
+    // -----------------------------------------------------------------------
     // Byte-lane aligned store data and strobe
     // For sb: replicate byte to all 4 lanes, select lane via addr[1:0]
     // For sh: replicate halfword to both lanes, select via addr[1]
@@ -213,9 +253,35 @@ module RISCV_CPU (
     // both block RAMs too slow for 50 MHz. Same values, same cycles, shorter path.
     assign EX_Addr = Src1 + EX_Imm;
 
-    assign EX_ALU_Result = (EX_Branch)  ? PC_Plus_Imm :
-                           (EX_CSR_en)  ? CSR_R_Data  :
-                           (EX_is_div)  ? div_result  : ALU_Result;
+    // Phase 3 state and results. ema: avg is updated when ema.upd leaves EX.
+    // mac: acc is updated when mac / mac.clr leaves MEM; mac.rd in EX sees acc plus
+    // the mac / mac.clr that is in MEM at the same time (program order).
+    reg  [31:0] ema_avg, mac_acc;
+    wire [31:0] ema_step = $signed(Src1_Data - ema_avg) >>> Src2_Data[3:0];
+    wire [31:0] ema_new  = ema_avg + ema_step;
+    wire [31:0] mac_now  = (mem_ck == CK_MAC_CLR) ? 32'd0 :
+                           (mem_ck == CK_MAC)     ? mac_acc + MEM_ALU_Result : mac_acc;
+    wire        ex_ck_res = (ex_ck == CK_EMA_UPD) || (ex_ck == CK_EMA_RD) || (ex_ck == CK_MAC_RD);
+    wire [31:0] ck_result = (ex_ck == CK_EMA_UPD) ? ema_new :
+                            (ex_ck == CK_EMA_RD)  ? ema_avg : mac_now;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            ex_ck <= CK_NONE; mem_ck <= CK_NONE; ema_avg <= 32'd0; mac_acc <= 32'd0;
+        end else if (!cache_stall) begin
+            ex_ck  <= ID_EX_Flush ? CK_NONE : id_ck;
+            mem_ck <= ex_ck;
+            if (HAS_EMA != 0 && ex_ck == CK_EMA_UPD) ema_avg <= ema_new;
+            if (HAS_MAC != 0) mac_acc <= mac_now;
+        end
+    end
+
+    // The custom result shares the divider's input of this mux, so the ALU result
+    // (multiplier: the slowest path) goes through no more mux levels than before.
+    wire [31:0] alt_result = ex_ck_res ? ck_result : div_result;
+    assign EX_ALU_Result = (EX_Branch)              ? PC_Plus_Imm :
+                           (EX_CSR_en)              ? CSR_R_Data  :
+                           (EX_is_div || ex_ck_res) ? alt_result  : ALU_Result;
 
     // WB mux
     assign WB_Data = (WB_WB_sel == 2'b00) ? WB_ALU_Result  :
@@ -293,14 +359,14 @@ module RISCV_CPU (
         .rst_n           (rst_n),
         .ID_EX_Flush     (cache_stall ? 1'b0 : ID_EX_Flush),
         .ID_EX_Freeze    (cache_stall),
-        .ID_ALU_op       (ID_ALU_op),
+        .ID_ALU_op       (ID_ALU_op_x),
         .ID_ALU_src1     (ID_ALU_src1),
         .ID_ALU_src2     (ID_ALU_src2),
         .ID_Branch       (ID_Branch),
         .ID_Jump         (ID_Jump),
         .ID_Mem_r        (ID_Mem_r),
         .ID_Mem_w        (ID_Mem_w),
-        .ID_Reg_w        (ID_Reg_w),
+        .ID_Reg_w        (ID_Reg_w_x),
         .ID_WB_sel       (ID_WB_sel),
         .ID_PC           (ID_PC),
         .ID_Rs1_Data     (ID_Rs1_Data),
@@ -309,8 +375,8 @@ module RISCV_CPU (
         .ID_Rs1_Addr     (ID_Rs1_Addr),
         .ID_Rs2_Addr     (ID_Rs2_Addr),
         .ID_Rd_Addr      (ID_Rd_Addr),
-        .ID_Funct7       (ID_Funct7),
-        .ID_Funct3       (ID_Funct3),
+        .ID_Funct7       (ID_Funct7_x),
+        .ID_Funct3       (ID_Funct3_x),
         .ID_CSR_en       (ID_CSR_en),
         .EX_ALU_op       (EX_ALU_op),
         .EX_ALU_src1     (EX_ALU_src1),
@@ -358,18 +424,35 @@ module RISCV_CPU (
                        (ALU_Ctrl_op == `ALU_CTRL_REM)  || (ALU_Ctrl_op == `ALU_CTRL_REMU);
     assign div_stall = EX_is_div && !div_done;
 
-    div_unit Divider (
-        .clk      (clk),
-        .rst_n    (rst_n),
-        .start    (EX_is_div && !div_running && !other_freeze),
-        .ack      (div_done && !other_freeze),         // the divide leaves EX this cycle
-        .op       (EX_Funct3[1:0]),
-        .dividend (Src1_Data),
-        .divisor  (Src2_Data),
-        .running  (div_running),
-        .done     (div_done),
-        .result   (div_result)
-    );
+    generate
+        if (DIV_KIND == 1) begin : g_div_r4
+            div_r4 Divider (
+                .clk      (clk),
+                .rst_n    (rst_n),
+                .start    (EX_is_div && !div_running && !other_freeze),
+                .ack      (div_done && !other_freeze),
+                .op       (EX_Funct3[1:0]),
+                .dividend (Src1_Data),
+                .divisor  (Src2_Data),
+                .running  (div_running),
+                .done     (div_done),
+                .result   (div_result)
+            );
+        end else begin : g_div_r2
+            div_unit Divider (
+                .clk      (clk),
+                .rst_n    (rst_n),
+                .start    (EX_is_div && !div_running && !other_freeze),
+                .ack      (div_done && !other_freeze),         // the divide leaves EX this cycle
+                .op       (EX_Funct3[1:0]),
+                .dividend (Src1_Data),
+                .divisor  (Src2_Data),
+                .running  (div_running),
+                .done     (div_done),
+                .result   (div_result)
+            );
+        end
+    endgenerate
 
     ALU Arithmetic_Logic_Unit (
         .Src1        (Src1),

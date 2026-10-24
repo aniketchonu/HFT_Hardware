@@ -1,0 +1,3 @@
+659
+10
+# 346 instructions + 2 x 48 taken branches/jumps + 1 x 10 MMIO reads + 17 x 12 divides + 3 pipeline fill

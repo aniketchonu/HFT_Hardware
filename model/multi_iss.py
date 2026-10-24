@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                                  # noqa: E402
-from rv32im_iss import ISS, DIV_PENALTY, PIPE_FILL, SimError, is_div, is_shared, sx   # noqa: E402
+from rv32im_iss import ISS, PIPE_FILL, SimError, is_div, is_shared, sx   # noqa: E402
 from market_model import Market, owns as market_owns                 # noqa: E402
 from mailbox_model import Mailbox, owns as mailbox_owns              # noqa: E402
 
@@ -70,14 +70,16 @@ def mem_access(core):
 
 
 class TriCore:
-    def __init__(self, programs, shared_init=(), feed=None):
+    def __init__(self, programs, shared_init=(), feed=None, options=None):
+        """options: optional list, one dict per core, passed to ISS (Phase 3), e.g.
+        [{"ema": True}, {"mac": True}, {}]. None = every core is the plain RV32IM core."""
         self.shared = list(shared_init) + [0] * (SHARED_WORDS - len(list(shared_init)))
         self.mailbox = Mailbox()
         self.market = Market(feed) if feed is not None else None
         self.exit_edge = [None, None, None]
         self.cores = []
         for i, (imem, dmem) in enumerate(programs):
-            c = ISS(imem, dmem)
+            c = ISS(imem, dmem, **(options[i] if options else {}))
             c.core_id = i
             c.shared = self.shared
             c.mailbox = self.mailbox
@@ -130,7 +132,7 @@ class TriCore:
                     c = self.cores[i]
                     e = c.model_cycles() + ASK_EDGE
                     if acc[1] and is_div(c.imem[c.pc // 4 + 1] if c.pc // 4 + 1 < len(c.imem) else 0):
-                        e += DIV_PENALTY                 # a store waits for the divide behind it
+                        e += c.div_penalty               # a store waits for the divide behind it
                     self.pending[i] = (e, acc[0], acc[1])
                 continue
             now = [i for i in asking if self.pending[i][0] == e_min]

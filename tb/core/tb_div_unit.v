@@ -1,5 +1,6 @@
 // ============================================================================
-// tb_div_unit.v - tests rtl/core/Div_Unit.v (DIV / DIVU / REM / REMU)
+// tb_div_unit.v - tests rtl/core/Div_Unit.v (DIV / DIVU / REM / REMU), and with
+// parameter DIV_KIND = 1 the radix-4 divider rtl/core/Div_R4.v (Phase 3)
 //
 // WHY: a divider that is right "most of the time" is the classic hidden bug: the
 // corner cases (divide by zero, INT_MIN / -1, negative remainders) are exactly
@@ -14,7 +15,7 @@
 //   T1 reset: running = 0, done = 0
 //   T2 spec corner cases, all 4 ops: x/0, INT_MIN/-1, INT_MIN/1, -1/-1, signs of
 //      quotient and remainder, 0/x, x/x
-//   T3 latency: done goes high EXACTLY 33 cycles after start, for every divide in
+//   T3 latency: done goes high EXACTLY 33 cycles (radix-4: 17) after start, for every divide in
 //      every test (checked on all of them, not just a few)
 //   T4 the result stays valid and done stays high until ack, for random waits,
 //      and a start pulse while busy is ignored
@@ -29,7 +30,10 @@
 `timescale 1ns/1ps
 
 module tb_div_unit;
-    localparam T = 10, LAT = 33;
+    // DIV_KIND 0: div_unit (radix-2, 33 cycles start -> done)
+    //          1: div_r4   (radix-4, 17 cycles start -> done; Phase 3, core M)
+    parameter DIV_KIND = 0;
+    localparam T = 10, LAT = (DIV_KIND == 1) ? 17 : 33;
 
     reg clk = 0, rst_n = 0;
     always #(T/2) clk = ~clk;
@@ -40,8 +44,15 @@ module tb_div_unit;
     wire        running, done;
     wire [31:0] result;
 
-    div_unit dut (.clk(clk), .rst_n(rst_n), .start(start), .ack(ack), .op(op),
-                  .dividend(a), .divisor(b), .running(running), .done(done), .result(result));
+    generate
+        if (DIV_KIND == 1) begin : g_r4
+            div_r4 dut (.clk(clk), .rst_n(rst_n), .start(start), .ack(ack), .op(op),
+                        .dividend(a), .divisor(b), .running(running), .done(done), .result(result));
+        end else begin : g_r2
+            div_unit dut (.clk(clk), .rst_n(rst_n), .start(start), .ack(ack), .op(op),
+                          .dividend(a), .divisor(b), .running(running), .done(done), .result(result));
+        end
+    endgenerate
 
     integer errors = 0, checks = 0, seed = 2024, i, k, wait_cycles;
 
@@ -169,10 +180,10 @@ module tb_div_unit;
         $display("T4 result held until ack, start ignored while busy");
 
         // T5 random
-        for (i = 0; i < 30000; i = i + 1)
+        for (i = 0; i < ((DIV_KIND == 1) ? 100000 : 30000); i = i + 1)
             do_div($random(seed) & 3, pick($random(seed) & 32'h7FFF_FFFF), pick($random(seed) & 32'h7FFF_FFFF),
                    (($random(seed) & 7) == 0) ? 1 : 0);
-        $display("T5 30000 random divides");
+        $display("T5 %0d random divides", (DIV_KIND == 1) ? 100000 : 30000);
 
         // T6 back to back: do_div already starts on the cycle after the previous ack
         for (i = 0; i < 10; i = i + 1) do_div(i % 4, 1000 + i, 7, 0);
