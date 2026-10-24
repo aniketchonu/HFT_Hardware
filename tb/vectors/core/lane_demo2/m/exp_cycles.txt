@@ -1,3 +1,3 @@
-14554
-692
-# three cores in lockstep (model/multi_iss.py), waited 3
+13822
+737
+# three cores in lockstep (model/multi_iss.py), waited 0
