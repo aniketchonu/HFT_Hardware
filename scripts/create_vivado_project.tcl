@@ -10,7 +10,7 @@ set proj_dir [file join $root vivado hft_sim]
 create_project hft_sim $proj_dir -part xc7a100tcsg324-1 -force
 set inc [list [file join $root rtl include] [file join $root rtl core]]
 set_property include_dirs $inc [get_filesets sources_1]
-add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/lanes/ema_unit.v] [file join $root rtl/lanes/jump_unit.v] [file join $root rtl/lanes/mom_unit.v] [file join $root rtl/lanes/risk_check.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/mailbox3.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_merger.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
+add_files -fileset sources_1 [list [file join $root rtl/core/ALU.v] [file join $root rtl/core/ALU_Control.v] [file join $root rtl/core/BPU.v] [file join $root rtl/core/CSR.v] [file join $root rtl/core/Control.v] [file join $root rtl/core/Div_R4.v] [file join $root rtl/core/Div_Unit.v] [file join $root rtl/core/EX_MEM.v] [file join $root rtl/core/Forwarding_Unit.v] [file join $root rtl/core/ID_EX.v] [file join $root rtl/core/IF_ID.v] [file join $root rtl/core/ImmGen.v] [file join $root rtl/core/LDU.v] [file join $root rtl/core/MEM_WB.v] [file join $root rtl/core/PC.v] [file join $root rtl/core/PC_Adder.v] [file join $root rtl/core/RF.v] [file join $root rtl/core/RISCV_CPU.v] [file join $root rtl/feed/classifier.v] [file join $root rtl/feed/dispatcher.v] [file join $root rtl/feed/feed_bram.v] [file join $root rtl/feed/feed_unit.v] [file join $root rtl/feed/market_lanes.v] [file join $root rtl/feed/msg_parser.v] [file join $root rtl/lanes/ema_unit.v] [file join $root rtl/lanes/jump_unit.v] [file join $root rtl/lanes/mom_unit.v] [file join $root rtl/lanes/risk_check.v] [file join $root rtl/mem/arbiter3.v] [file join $root rtl/mem/dmem_bram.v] [file join $root rtl/mem/imem_bram.v] [file join $root rtl/mem/shared_ram.v] [file join $root rtl/mmio/mailbox3.v] [file join $root rtl/mmio/market_regs.v] [file join $root rtl/mmio/mmio_devices.v] [file join $root rtl/orderbook/book_side.v] [file join $root rtl/orderbook/order_book.v] [file join $root rtl/periph/sync_fifo.v] [file join $root rtl/periph/uart_merger.v] [file join $root rtl/periph/uart_rx.v] [file join $root rtl/periph/uart_tx.v] [file join $root rtl/top/hft_soc.v] [file join $root rtl/top/top_board.v]]
 
 # run dir is vivado/hft_sim/hft_sim.sim/<set>/behav/xsim, six folders below SI
 set vecdir ../../../../../../tb/vectors
@@ -213,6 +213,16 @@ set_property top_lib xil_defaultlib [get_filesets sim_div_unit]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_div_unit]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_div_unit]
 
+# div_r4: Phase 3 radix-4 divider (core M): same checks as div_unit, exactly 17 cycles start->done, 100000 random
+create_fileset -simset sim_div_r4
+add_files -fileset sim_div_r4 [file join $root tb/core/tb_div_unit.v]
+set_property include_dirs $inc [get_filesets sim_div_r4]
+set_property top tb_div_unit [get_filesets sim_div_r4]
+set_property top_lib xil_defaultlib [get_filesets sim_div_r4]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_div_r4]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_div_r4]
+set_property generic {DIV_KIND=1} -objects [get_filesets sim_div_r4]
+
 # core_directed: core vs ISS: 14 hand-written programs (forwarding, flush, branch to next, x0, MMIO, CSR, divide, cycle counter...)
 create_fileset -simset sim_core_directed
 add_files -fileset sim_core_directed [file join $root tb/core/tb_core.v]
@@ -284,6 +294,46 @@ set_property top tb_tri_core [get_filesets sim_tri_core]
 set_property top_lib xil_defaultlib [get_filesets sim_tri_core]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_tri_core]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_tri_core]
+
+# core_custom_l: Phase 3 core L (HAS_EMA=1) vs ISS: 5 directed + 10 random programs with ema.upd / ema.rd, exact cycles
+create_fileset -simset sim_core_custom_l
+add_files -fileset sim_core_custom_l [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_custom_l]
+set_property top tb_core [get_filesets sim_core_custom_l]
+set_property top_lib xil_defaultlib [get_filesets sim_core_custom_l]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_custom_l]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=custom_l" -objects [get_filesets sim_core_custom_l]
+set_property generic {HAS_EMA=1} -objects [get_filesets sim_core_custom_l]
+
+# core_custom_m: Phase 3 core M (HAS_MAC=1, radix-4 divider) vs ISS: 4 directed + 10 random programs with mac.*, exact cycles
+create_fileset -simset sim_core_custom_m
+add_files -fileset sim_core_custom_m [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_custom_m]
+set_property top tb_core [get_filesets sim_core_custom_m]
+set_property top_lib xil_defaultlib [get_filesets sim_core_custom_m]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_custom_m]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=custom_m" -objects [get_filesets sim_core_custom_m]
+set_property generic {HAS_MAC=1 DIV_KIND=1} -objects [get_filesets sim_core_custom_m]
+
+# core_r4: Phase 3 core M (radix-4 divider) vs ISS: the divide programs (directed div, cycle_read, smoke, 10 random), 17 cycles per divide
+create_fileset -simset sim_core_r4
+add_files -fileset sim_core_r4 [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_r4]
+set_property top tb_core [get_filesets sim_core_r4]
+set_property top_lib xil_defaultlib [get_filesets sim_core_r4]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_r4]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=r4" -objects [get_filesets sim_core_r4]
+set_property generic {HAS_MAC=1 DIV_KIND=1} -objects [get_filesets sim_core_r4]
+
+# core_custom_freeze: Phase 3 cores L and M: the custom_l and custom_m programs again with random pipeline freezes (30%)
+create_fileset -simset sim_core_custom_freeze
+add_files -fileset sim_core_custom_freeze [file join $root tb/core/tb_core.v]
+set_property include_dirs $inc [get_filesets sim_core_custom_freeze]
+set_property top tb_core [get_filesets sim_core_custom_freeze]
+set_property top_lib xil_defaultlib [get_filesets sim_core_custom_freeze]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_custom_freeze]
+set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=custom_lm -testplusarg FREEZE=30 -testplusarg SEED=11" -objects [get_filesets sim_core_custom_freeze]
+set_property generic {HAS_EMA=1 HAS_MAC=1 DIV_KIND=1} -objects [get_filesets sim_core_custom_freeze]
 
 # core_freeze: core vs ISS: all 53 programs again with random pipeline freezes (30%, 1-4 cycles); results must not change
 create_fileset -simset sim_core_freeze
