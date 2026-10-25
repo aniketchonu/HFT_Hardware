@@ -137,4 +137,5 @@ Phase 3 (three different cores; details in `docs/PHASE3_SPEC.md`):
 - [x] Step 25: the spec for the new instructions and the faster divider, agreed by the team; the Python CPU model runs them; 29 test programs with their expected answers
 - [x] Step 26: the cores: core L gets `ema.upd` / `ema.rd`, core M gets `mac.clr` / `mac` / `mac.rd` and a radix-4 divider (a divide takes 18 cycles instead of 34), core H stays the plain core; all three checked against the model to the exact cycle (56 tests); `p3_bench` compares plain C with the new instructions
 - [x] Step 27: on the board: `p3_bench` and `lane_demo2` print exactly what the model says, byte for byte, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). Reports in `docs/results/phase3/`
+- [ ] Phase 4 mini demo (`p4_demo`, `docs/PHASE4_MINI_DEMO_SPEC.md`): live trade events on the UART, predicted vs measured cycles of a fixed decision kernel, C vs custom instructions on the same work, LED4 = fail. Simulation and build done; board run pending
 - [ ] Step 28: core H becomes a 3-stage pipeline (based on our Lab 5B design) with interrupts from the jump detector (optional: first of the stretch goals to drop)

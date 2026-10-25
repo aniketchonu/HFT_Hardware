@@ -12,7 +12,7 @@
 //   LED[1]     clock locked and reset released (the core is running)
 //   LED[2]     every running core wrote SYS_EXIT (finished)
 //   LED[3]     finished, and every exit code was 0 (all checks passed)
-//   LED[4]     off
+//   LED[4]     finished, and some exit code was not 0 (a check failed)
 //   LED[7:5]   core L / M / H finished (or not used by this program)
 //   LED[15:8]  core L's exit code, low 8 bits
 // Pressing the red CPU RESET button restarts the program (memories keep their
@@ -144,7 +144,7 @@ module top_board #(
     assign LED[1]    = rst_n;
     assign LED[2]    = done;
     assign LED[3]    = done && !bad;
-    assign LED[4]    = 1'b0;
+    assign LED[4]    = done && bad;              // FAIL: finished, and some exit code was not 0 (Phase 4 demo)
     assign LED[7:5]  = rst_n ? exited : 3'b000;
     assign LED[15:8] = exit_code[7:0];
 endmodule

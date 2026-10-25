@@ -92,6 +92,7 @@ press reset, type something, and press Ctrl-D to end.
 | 1 | the cores are running (clock locked, reset button not pressed) |
 | 2 | every core the program uses has finished |
 | 3 | ... and every exit code was 0 (all checks passed) |
+| 4 | ... and some exit code was not 0 (a check failed); since the Phase 4 mini demo, off before that |
 | 7-5 | core L / M / H finished (a core the program doesn't use counts as finished) |
 | 15-8 | core L's exit code (number of failed checks) |
 
@@ -406,6 +407,75 @@ lane demo 2: PASS (6 books = Python model)
 "rejected" are orders the lane's risk checks turned down (position limit 4 on every
 lane; lane H also size 1, a price band, 2 orders then one every 200 cycles, and its
 cool-down after a jump). Same commands as lane_demo, with `lane_demo2`.
+
+## Phase 4 mini demo (`p4_demo`)
+
+`sw/programs/p4_demo` is the program for showing the project live on a terminal. Full
+description: [`PHASE4_MINI_DEMO_SPEC.md`](PHASE4_MINI_DEMO_SPEC.md). `lane_demo2` is unchanged.
+
+1. Banner and one line per core (lane, stock, strategy, core type).
+2. **PREDICTION** per core, printed before anything is timed: the instruction counts of each
+   timed kernel window (from `p4_pred.h`, counted on the model from this exact binary) and the
+   cycles the formula gives: `ins + 2 x br + rd + P x div + wait` (P = 33 on L / H, 17 on M).
+3. **ROUND 1** (strategies in C) and **ROUND 2** (lane hardware + risk checks): lane_demo2's
+   trading. Every decision is logged while the round runs and printed straight after it: book
+   change number, cycles since the round's first change, bid/ask, BUY/SELL, ACCEPT (position,
+   measured cycles from book change to decision) or REJECT (the risk rule). The feed takes about
+   1,000 cycles; one character on the UART takes 4,340, so live printing would change the round.
+4. **KERNEL**: each core runs its decision rule over its stock's real best-price sequence in plain
+   C, and (L, M) with its own instructions (`ema.*`, `mac.*`), timed right after round 2 and
+   printed with that core's round 2 block; measured cycles = predicted (exact), decisions
+   C = custom = Python, speedup C / custom on the same work.
+5. Core L: the live-round table, then the kernel table (`Core  C cycles  HW cycles  Speedup
+   Prediction check`, predicted cycles in brackets), then `P4 DEMO RESULT: PASS` (or FAIL with
+   the number of failed checks).
+
+**One core prints at a time.** The three cores pass a turn L -> M -> H through the mailbox, and
+each core empties its UART buffer before handing on, so every block (banner + prediction, round
+1, round 2 + kernel) comes out as L's lines, then M's, then H's, never mixed. The turn is only
+passed between rounds, never during trading or a timed kernel.
+
+Model numbers for the kernel (simulation; the board must print the same):
+
+| core | C cycles | custom cycles | speedup | decisions (buy / sell / hold) |
+|---|---|---|---|---|
+| L | 1,798 | 1,603 (`ema.upd`) | 1.12x | 18 / 0 / 82 |
+| M | 9,839 | 8,804 (`mac`) | 1.12x | 53 / 0 / 31 |
+| H | 1,988 | n/a (plain core) | n/a | 4 / 4 / 68 |
+
+LEDs: PASS = LED2 + LED3 on, LED4 off. FAIL = LED2 + LED4 on, LED3 off, the number of
+failed checks of core L on LED15-8. LED7-5 light as each core finishes. Restart with the red
+**CPU RESET** button.
+
+```
+python model/p4_demo_ref.py            # only after changing p4_demo.c (2-pass build, predictions)
+python model/gen_core_vectors.py       # image + model answers in tb/vectors/core/p4_demo
+vivado -mode batch -source scripts/build_board.tcl -tclargs p4_demo
+vivado -mode batch -source scripts/program_board.tcl -tclargs p4_demo
+python scripts/board_check.py --port COM8 --prog p4_demo --runs 2
+```
+
+Tera Term: Serial, the board's COM port, 115200, 8N1, no flow control, and
+**Setup -> Terminal -> New-line, Receive: LF** (the board ends lines with LF only). With
+Receive: CR (Tera Term's default) every line starts where the last one ended, so the text runs
+diagonally across the screen and wraps.
+
+## Hardware vs C speed (`p4_speed`, mini demo)
+
+`sw/programs/p4_speed` runs on core L alone and times two pieces of work, once in our
+hardware and once in C on the core, on exactly the same data. Both results are compared
+value by value, so the screen shows they did the same work.
+
+| Work | Hardware | C on core L | Speed-up |
+|---|---|---|---|
+| 512 feed messages: checksum + type check, route by stock, update 3 order books (16 / 8 / 4 levels) | 529 cycles (feed + book units, 1 per message) | 31,632 cycles (61.8 per message) | 59.8x |
+| slope of the last 16 prices of lane M (16 multiply-adds) | 2 cycles (one load from the slope unit, which works it out in 17 cycles in parallel) | 132 cycles | 66.0x |
+
+These are model numbers (simulation); the board must print the same. They compare the
+pieces of work that our hardware takes over, not a whole decision: from book change to
+decision, the lanes are 1.1x to 2.7x faster (`p4_demo`, `lane_demo2`).
+The C messages come from `p4s_feed.h` (`python model/p4_speed_data.py`, the first 512
+messages of the demo feed). Commands: as for `p4_demo`, with `p4_speed`.
 
 ## One core, three lanes (Step 13)
 

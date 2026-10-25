@@ -1,0 +1,3 @@
+55290
+1019
+# 41338 instructions + 2 x 4947 taken branches/jumps + 1 x 1019 MMIO reads + 33 x 92 divides + 3 pipeline fill
