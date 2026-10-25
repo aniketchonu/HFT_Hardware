@@ -7,7 +7,8 @@
 // button + clock-lock synchroniser, which UART pin is which, and the LEDs. It runs
 // the programs that go on the board, board_check, benchmarks (Step 7), book_demo
 // (Step 10: feed unit + order book) on core L alone, tri_hello (Step 15) and
-// lane_demo (Step 16) and lane_demo2 (Step 23) on all three cores, each one twice: the memories are loaded once, like the bitstream
+// lane_demo (Step 16), lane_demo2 (Step 23) and p4_demo (Phase 4 mini demo) on all three
+// cores, each one twice: the memories are loaded once, like the bitstream
 // does, and the second run starts with a press of the reset button, like you would
 // on the board. (The board build runs only the cores a program has; here the
 // testbench switches cores on and off with a force on hft_soc's core_on.)
@@ -20,9 +21,9 @@
 //   B3 UART_RXD_OUT carries well-formed pieces ("L: ...", Step 15) and each core's
 //      text, put back together, is exactly what the model printed for it; the bytes
 //      for the echo go into UART_TXD_IN once core L has printed its prompt
-//   B4 at the end: LED2 (finished) and LED3 (exit 0) on, LED[7:5] = cores finished,
-//      LED[15:8] = core L's exit code; also once with a non-zero exit code (LED3 off,
-//      code on LED[15:8])
+//   B4 at the end: LED2 (finished) and LED3 (exit 0) on, LED4 (fail) off, LED[7:5] =
+//      cores finished, LED[15:8] = core L's exit code; also once with a non-zero exit
+//      code (LED3 off, LED4 on, code on LED[15:8])
 //   B5 pressing the button clears the LEDs; the second run prints exactly the
 //      same bytes again. benchmarks sorts an array in .data, so this only works
 //      because crt0.S copies .data back from its saved copy at every start (Step 7):
@@ -130,8 +131,11 @@ module tb_top_board;
                 send_byte(rx_list[i][7:0]);
             end
             // B4
+            // the cores can finish only after their text has left the pin (uart_flush, and in
+            // p4_demo each core waits for the one before it to finish printing), so the limit
+            // grows with the text: 30 clocks per bit-time per byte, as tb_soc allows
             cyc = 0;
-            while (!LED[2] && cyc < 400000) begin @(negedge clk); cyc = cyc + 1; end
+            while (!LED[2] && cyc < 400000 + 30 * CPB * n_exp) begin @(negedge clk); cyc = cyc + 1; end
             if (!LED[2]) fail("B4 LED2 (finished) never came on");
             cyc = 0;                                           // everything leaves the pin
             while (!(&dut.u_soc.u_uart.tx_idle) && cyc < 400000) begin @(negedge clk); cyc = cyc + 1; end
@@ -139,6 +143,7 @@ module tb_top_board;
             if (LED[15:8] !== exp_exitc[0][7:0]) fail("B4 LED[15:8] is not core L's exit code");
             if (LED[3] !== (exp_exitc[0] == 0 && exp_exitc[1] == 0 && exp_exitc[2] == 0)) fail("B4 LED3 (exit 0) wrong");
             if (LED[7:5] !== 3'b111) fail("B4 LED[7:5] not all finished");
+            if (LED[4] !== !LED[3])  fail("B4 LED4 (fail) is not the opposite of LED3");
             if (bad_format != 0 || pstate != 0) fail("B3 badly formed piece on the pin");
             for (k = 0; k < 3; k = k + 1) begin
                 if (n_got[k] != n_expc[k]) begin
@@ -234,7 +239,8 @@ module tb_top_board;
         begin
             CPU_RESETN = 0;
             repeat (10) @(negedge clk);
-            if (LED[1] !== 1'b0 || LED[2] !== 1'b0 || LED[15:8] !== 8'd0) fail("B5 LEDs not cleared by the button");
+            if (LED[1] !== 1'b0 || LED[2] !== 1'b0 || LED[4] !== 1'b0 || LED[15:8] !== 8'd0)
+                fail("B5 LEDs not cleared by the button");
         end
     endtask
 
@@ -299,6 +305,15 @@ module tb_top_board;
         press_button;
         run_once(2);
 
+        // the Phase 4 mini demo: lane_demo2's two rounds with event logs, then the timed
+        // kernels (their cycle counts must equal the predictions the program prints)
+        press_button;
+        load_prog("p4_demo");
+        if (cores !== 3'b111) fail("p4_demo should run on all three cores");
+        run_once(1);
+        press_button;
+        run_once(2);
+
         // B4 with a non-zero exit code (board_check exits with 0 when all is well, so
         // the code -> LED path is driven directly here)
         @(negedge clk);
@@ -310,6 +325,7 @@ module tb_top_board;
         release dut.exit_code;
         if (LED[3] !== 1'b0)     fail("B4 LED3 on although the exit code is not 0");
         if (LED[2] !== 1'b1)     fail("B4 LED2 off after an exit");
+        if (LED[4] !== 1'b1)     fail("B4 LED4 (fail) off although the exit code is not 0");
 
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");

@@ -1,0 +1,3 @@
+95601
+7197
+# three cores in lockstep (model/multi_iss.py), waited 0

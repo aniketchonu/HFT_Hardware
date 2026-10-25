@@ -1083,7 +1083,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -1148,6 +1148,12 @@ def main():
     ldemo = compiled_tri("lane_demo", a.rebuild_c, feed=demo_feed())
     ldemo2 = compiled_tri("lane_demo2", a.rebuild_c, feed=demo_feed())
     p3 = compiled_tri("p3_bench", a.rebuild_c)                    # Phase 3: C vs the new instructions
+    # Phase 4 mini demo: the saved image is used, like the other programs. Its p4_pred.h (the
+    # predicted cycles) belongs to that exact image, and another GCC version would make a
+    # different one, so it is rebuilt only with --rebuild-c (then run model/p4_demo_ref.py too)
+    p4 = compiled_tri("p4_demo", a.rebuild_c, feed=demo_feed())
+    # mini demo: hardware feed + books vs the same work in C, slope unit vs C (core L alone)
+    p4s = compiled("p4_speed", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -1174,6 +1180,10 @@ def main():
         soc.append(("lane_demo2", ldemo2, 7))
     if p3:
         soc.append(("p3_bench", p3, 7))
+    if p4:
+        soc.append(("p4_demo", p4, 7))
+    if p4s:
+        soc.append(("p4_speed", p4s))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

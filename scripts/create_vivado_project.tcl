@@ -259,7 +259,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_core_bench]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_core_bench]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir -testplusarg SUITE=bench" -objects [get_filesets sim_core_bench]
 
-# soc: full system vs ISS: UART pin output, RX echo, counter, benchmarks, market_probe (all D-BRAM), book_demo, lanes_check; tri_hello, lane_demo and lane_demo2 on all three cores
+# soc: full system vs ISS: UART pin output, RX echo, counter, benchmarks, market_probe (all D-BRAM), book_demo, lanes_check; tri_hello, lane_demo, lane_demo2 and p4_demo on all three cores
 create_fileset -simset sim_soc
 add_files -fileset sim_soc [file join $root tb/top/tb_soc.v]
 set_property include_dirs $inc [get_filesets sim_soc]
@@ -268,7 +268,7 @@ set_property top_lib xil_defaultlib [get_filesets sim_soc]
 set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_soc]
 set_property -name {xsim.simulate.xsim.more_options} -value "-testplusarg VECDIR=$vecdir" -objects [get_filesets sim_soc]
 
-# top_board: board top level through its pins: clock /2, reset button + lock, UART pins, LEDs; board_check, benchmarks, book_demo, tri_hello, lane_demo, lane_demo2, each run twice
+# top_board: board top level through its pins: clock /2, reset button + lock, UART pins, LEDs; board_check, benchmarks, book_demo, tri_hello, lane_demo, lane_demo2, p4_demo, each run twice; LED4 = fail
 create_fileset -simset sim_top_board
 add_files -fileset sim_top_board [file join $root tb/top/tb_top_board.v]
 set_property include_dirs $inc [get_filesets sim_top_board]
