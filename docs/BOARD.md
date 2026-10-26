@@ -477,6 +477,33 @@ decision, the lanes are 1.1x to 2.7x faster (`p4_demo`, `lane_demo2`).
 The C messages come from `p4s_feed.h` (`python model/p4_speed_data.py`, the first 512
 messages of the demo feed). Commands: as for `p4_demo`, with `p4_speed`.
 
+### Second feed (`p4_speed2`)
+
+`sw/programs/p4_speed2` is `p4_speed` again: the same code, the same text on the terminal,
+the same checks (exit code = failed checks, LED3 = all equal). Only the market feed is
+different: 512 new messages from `feed_gen.py` with seed 7 (`--n 512 --seed 7 --symbols 12
+--bad-every 64`), so other prices, another mix of add / cancel / trade (298 / 90 / 124, the
+demo feed's first 512 have 253 / 97 / 162) and 7 messages with a broken checksum, which the
+hardware and the C code must both drop. The feed files are in `tb/vectors/feed_p4_speed2/`
+(this program's `feed.hex` is loaded into the feed memory by the board build and by `tb_soc`),
+the C tables in `sw/programs/p4_speed2/p4s_feed.h`; both come from
+`python model/p4_speed2_data.py` (`--check` is the test `py_p4_speed2_data`).
+
+Model numbers (simulation; the board must print the same):
+
+| Work | Hardware | C on core L | Speed-up |
+|---|---|---|---|
+| 512 feed messages (7 dropped, bad checksum) | 529 cycles | 31,674 cycles (61.9 per message) | 59.9x |
+| slope of the last 16 prices of lane M (slope 897) | 2 cycles | 132 cycles | 66.0x |
+
+```
+python model/p4_speed2_data.py         # only after changing the feed (seed, length, ...)
+python model/gen_core_vectors.py       # image + model answers in tb/vectors/core/p4_speed2
+vivado -mode batch -source scripts/build_board.tcl -tclargs p4_speed2
+vivado -mode batch -source scripts/program_board.tcl -tclargs p4_speed2
+python scripts/board_check.py --port COM8 --prog p4_speed2 --runs 2
+```
+
 ## One core, three lanes (Step 13)
 
 `sw/programs/lanes_check` sends stock 3 to lane L, 6 to lane M and 9 to lane H, plays the

@@ -442,10 +442,15 @@ CLS_OFF = H.ADDR_CLASSIFIER - MMIO_BASE           # 0x60
 TIN_OFF = H.ADDR_CYCLE + H.CYCLE_TIN_OFF - MMIO_BASE
 TOUT_OFF = H.ADDR_CYCLE + H.CYCLE_TOUT_OFF - MMIO_BASE
 DEMO_FEED = ROOT / "tb/vectors/feed/feed.hex"
+P4S2_FEED = ROOT / "tb/vectors/feed_p4_speed2/feed.hex"     # p4_speed2's own 512 messages
 
 
 def demo_feed():
     return [int(w, 16) for w in DEMO_FEED.read_text().split()]
+
+
+def p4s2_feed():
+    return [int(w, 16) for w in P4S2_FEED.read_text().split()]
 
 
 def market_probe():
@@ -1083,7 +1088,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed, p4_speed2) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -1154,6 +1159,8 @@ def main():
     p4 = compiled_tri("p4_demo", a.rebuild_c, feed=demo_feed())
     # mini demo: hardware feed + books vs the same work in C, slope unit vs C (core L alone)
     p4s = compiled("p4_speed", a.rebuild_c, feed=demo_feed())
+    # the same program on a second feed (512 messages, other seed, a few corrupted ones)
+    p4s2 = compiled("p4_speed2", a.rebuild_c, feed=p4s2_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -1184,6 +1191,8 @@ def main():
         soc.append(("p4_demo", p4, 7))
     if p4s:
         soc.append(("p4_speed", p4s))
+    if p4s2:
+        soc.append(("p4_speed2", p4s2))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 

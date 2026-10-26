@@ -1,0 +1,3 @@
+55151
+1016
+# 41242 instructions + 2 x 5026 taken branches/jumps + 1 x 1016 MMIO reads + 33 x 86 divides + 3 pipeline fill
