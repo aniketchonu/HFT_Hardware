@@ -2,9 +2,9 @@
 
 A trading processor for the Digilent Nexys A7-100T FPGA board. Market messages come in, hardware order books keep track of the bids and asks, and RISC-V cores decide whether to buy or sell. Every step takes a fixed, known number of clock cycles, so the time from message to decision is the same every time.
 
-There are three RISC-V cores, one per lane, all 5-stage RV32IM pipelines written in plain Verilog-2001. Since Phase 3 they are not identical: core L has two extra instructions for a running average (`ema.upd`, `ema.rd`), core M has multiply-accumulate instructions (`mac.clr`, `mac`, `mac.rd`) and a faster divider, and core H is the plain core. They run C programs compiled with a standard RISC-V GCC, with a small C library of our own (`printf`, `memcpy` and friends).
+There are three RISC-V cores, one per lane, all 5-stage RV32IM pipelines written in plain Verilog-2001. Since Phase 3 they are not identical: core L has two extra instructions for a running average (`ema.upd`, `ema.rd`), core M has multiply-accumulate instructions (`mac.clr`, `mac`, `mac.rd`) and a faster divider, and core H is the plain core. Optionally (Step 28, `CORE_H_KIND = 1`) core H is a 3-stage pipeline instead, with an interrupt that lane H's jump detector raises. They run C programs compiled with a standard RISC-V GCC, with a small C library of our own (`printf`, `memcpy` and friends).
 
-The whole design and the plan: [`docs/DESIGN.md`](docs/DESIGN.md). What's built so far, step by step: `docs/Implementation_Notes.pdf` (Steps 0-24) and the Progress list below. The Phase 3 instructions and divider: [`docs/PHASE3_SPEC.md`](docs/PHASE3_SPEC.md). How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Putting it on the board: [`docs/BOARD.md`](docs/BOARD.md). Saved build and board results: `docs/results/`.
+The whole design and the plan: [`docs/DESIGN.md`](docs/DESIGN.md). What's built so far, step by step: `docs/Implementation_Notes.pdf` (Steps 0-24) and the Progress list below. The Phase 3 instructions and divider, and core H's 3-stage core: [`docs/PHASE3_SPEC.md`](docs/PHASE3_SPEC.md). How everything is tested: [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Putting it on the board: [`docs/BOARD.md`](docs/BOARD.md). Saved build and board results: `docs/results/`.
 
 ## Repository layout
 
@@ -12,6 +12,8 @@ The whole design and the plan: [`docs/DESIGN.md`](docs/DESIGN.md). What's built 
 rtl/include/   message format + address map (the only place they're defined)
 rtl/core/      the processor (5-stage RV32IM pipeline, Phase 3 options HAS_EMA / HAS_MAC / DIV_KIND),
                dividers Div_Unit.v (radix-2) and Div_R4.v (radix-4); see rtl/core/CHANGES.md
+rtl/core3/     core H's 3-stage RV32IM pipeline with one interrupt (Step 28, from our Lab 5B design);
+               see rtl/core3/NOTES.md
 rtl/mem/       instruction and data memory (block RAM), shared RAM + 3-way arbiter
 rtl/periph/    UART, output merger (three cores, one UART)
 rtl/feed/      feed memory, message parser, feed unit, classifier, dispatcher, market_lanes (the 3 lanes)
@@ -24,7 +26,8 @@ tb/vectors/    test data made by the Python scripts
 model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h),
                the Phase 3 instructions for C (custom.h)
-sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench
+sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench,
+               p4_demo, p4_speed, p4_speed2, lane_demo3
 scripts/       build and test scripts
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
@@ -138,4 +141,4 @@ Phase 3 (three different cores; details in `docs/PHASE3_SPEC.md`):
 - [x] Step 26: the cores: core L gets `ema.upd` / `ema.rd`, core M gets `mac.clr` / `mac` / `mac.rd` and a radix-4 divider (a divide takes 18 cycles instead of 34), core H stays the plain core; all three checked against the model to the exact cycle (56 tests); `p3_bench` compares plain C with the new instructions
 - [x] Step 27: on the board: `p3_bench` and `lane_demo2` print exactly what the model says, byte for byte, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). Reports in `docs/results/phase3/`
 - [ ] Phase 4 mini demo (`p4_demo`, `docs/PHASE4_MINI_DEMO_SPEC.md`): live trade events on the UART, predicted vs measured cycles of a fixed decision kernel, C vs custom instructions on the same work, LED4 = fail. Simulation and build done; board run pending
-- [ ] Step 28: core H becomes a 3-stage pipeline (based on our Lab 5B design) with interrupts from the jump detector (optional: first of the stretch goals to drop)
+- [ ] Step 28: core H becomes a 3-stage pipeline (based on our Lab 5B design) with an interrupt from the jump detector, behind `CORE_H_KIND` (default 0 = the system above). Done in simulation (63 tests): exact cycles against its own timing model (1 cycle per taken branch instead of 2), 8 interrupt programs, `lane_demo3` in the full system: lane H reacts to a jump in 12 cycles with the interrupt, 16-58 (average 37) by polling. Vivado build and board run still to do
