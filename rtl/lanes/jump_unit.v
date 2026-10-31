@@ -24,6 +24,9 @@
 // clear (feed START or a new stock for the lane) wins over an update on the same
 // edge: the previous price, step, cool-down and count go back to 0.
 //
+// jumped (Step 28) is 1 in the cycle whose edge records a jump (count goes up, the
+// cool-down starts): lane H's interrupt latch in market_regs.v is set on that edge.
+//
 // Python reference: model/jump_model.py.   Test: tb/lanes/tb_jump_unit.v
 // ============================================================================
 `timescale 1ns/1ps
@@ -44,7 +47,8 @@ module jump_unit (
     output reg  [15:0] step,            // size of the last price change
     output reg  [3:0]  cool,            // book changes of cool-down left
     output reg  [7:0]  count,           // jumps seen (stops at 255)
-    output wire        cooling          // cool-down running: lane H's decisions are ignored
+    output wire        cooling,         // cool-down running: lane H's decisions are ignored
+    output wire        jumped           // (Step 28) this edge records a jump
 );
     reg         have;                   // a previous price is there
     reg  [16:0] prev;
@@ -56,6 +60,7 @@ module jump_unit (
     wire        jump = (d > {1'b0, t});
 
     assign cooling = (cool != 4'd0);
+    assign jumped  = !rst && !clear && take && have && jump;
 
     always @(posedge clk) begin
         if (rst) begin
