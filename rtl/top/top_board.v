@@ -28,6 +28,9 @@
 // market feed from FEED_INIT, and CORES says which cores run (bit 0 L, 1 M, 2 H).
 // For the board build they're set in build/board/<program>/board_paths.vh, which
 // the build script writes (absolute paths, so Vivado finds them from any folder).
+// CORE_H_KIND (Step 28) picks core H: 0 the 5-stage core (default), 1 the 3-stage
+// core with lane H's interrupt (hft_soc.v); the build script sets it for programs
+// made for it (tb/vectors/core/<program>/h/core_h_kind.txt, e.g. lane_demo3).
 //
 // Test: tb/top/tb_top_board.v
 // ============================================================================
@@ -60,6 +63,9 @@
 `ifndef BOARD_FEED_INIT
 `define BOARD_FEED_INIT ""
 `endif
+`ifndef BOARD_CORE_H_KIND
+`define BOARD_CORE_H_KIND 0
+`endif
 
 module top_board #(
     parameter IMEM_INIT    = `BOARD_IMEM_INIT,      // core L
@@ -70,6 +76,7 @@ module top_board #(
     parameter DMEM_INIT_H  = `BOARD_DMEM_INIT_H,
     parameter [2:0] CORES  = `BOARD_CORES,
     parameter FEED_INIT    = `BOARD_FEED_INIT,
+    parameter CORE_H_KIND  = `BOARD_CORE_H_KIND,    // Step 28: 1 = core H is the 3-stage core
     parameter CLKS_PER_BIT = 434                // 50 MHz / 115200 baud
 ) (
     input  wire        CLK100MHZ,
@@ -123,7 +130,7 @@ module top_board #(
 
     hft_soc #(.IMEM_INIT_L(IMEM_INIT), .DMEM_INIT_L(DMEM_INIT), .IMEM_INIT_M(IMEM_INIT_M),
               .DMEM_INIT_M(DMEM_INIT_M), .IMEM_INIT_H(IMEM_INIT_H), .DMEM_INIT_H(DMEM_INIT_H),
-              .FEED_INIT(FEED_INIT), .CLKS_PER_BIT(CLKS_PER_BIT)) u_soc (
+              .FEED_INIT(FEED_INIT), .CLKS_PER_BIT(CLKS_PER_BIT), .CORE_H_KIND(CORE_H_KIND)) u_soc (
         .clk(clk), .rst_n(rst_n), .core_on(CORES),
         .uart_txd(UART_RXD_OUT), .uart_rxd(UART_TXD_IN), .ext_freeze(1'b0),
         .exited(exited), .exit_valid(exit_valid), .exit_code(exit_code),
