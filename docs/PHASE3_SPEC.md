@@ -1,6 +1,7 @@
 # Phase 3 spec: custom instructions and radix-4 divider
 
 Status: **AGREED** (final). Bharat and Bhavya write their names in the last section.
+Section 9 (core H's 3-stage core and the interrupt, Step 28) was added afterwards.
 The Python model (ISS) and the RTL follow this file (checked in simulation; Vivado timing
 and the board still to be checked).
 If the code and this file ever disagree, this file wins and the code gets fixed.
@@ -13,7 +14,7 @@ Starting point: commit `28263eb`, tag `phase2-board`.
 |------|--------|-------------------------|--------------|
 | L    | `0x0B` | custom-0                | `ema.upd`, `ema.rd` |
 | M    | `0x2B` | custom-1                | `mac.clr`, `mac`, `mac.rd` |
-| H    | none   | -                       | none |
+| H    | none   | -                       | none (Step 28 gives core H a different core instead, section 9) |
 
 - Every instruction uses the normal R-type layout:
   `funct7[31:25] rs2[24:20] rs1[19:15] funct3[14:12] rd[11:7] opcode[6:0]`.
@@ -142,7 +143,112 @@ Example encodings:
 Every new core test compares the core with the ISS register by register and cycle by
 cycle, the same way `tb_core.v` does today.
 
-## 9. Sign-off
+## 9. Core H: the 3-stage core with an interrupt (Step 28)
+
+Optional stretch goal, done in simulation. It sits behind one switch, `hft_soc.v`
+parameter `CORE_H_KIND`: **0** (the default) builds exactly the system of Step 27, **1**
+builds core H as the 3-stage core below. Cores L and M never change.
+
+### 9.1 The core (`rtl/core3/`)
+
+Built from our Lab 5B 3-stage pipeline. Top level `RISCV_CPU3.v`, same ports as
+`RISCV_CPU.v` plus `irq`.
+
+| Stage | File | What happens there |
+|-------|------|--------------------|
+| FD | `c3_fd.v` | fetch (the I-BRAM gets the next PC one edge early) + decode; the interrupt is taken here |
+| EX | `c3_ex.v`, `core3_rf.v`, `core3_md.v`, `core3_csr.v` | register read (forwarded from WB), ALU, branch / jump / mret, mul / div, CSR instructions; load / store address to the D-BRAM |
+| WB | `c3_wb.v` | D-BRAM / MMIO access, load formatting, register write |
+
+- Full RV32IM, the same as the 5-stage core (no `ema.*` / `mac.*`: they are NOPs).
+- No stalls between instructions: a result (also a loaded value) is forwarded from
+  WB straight into EX.
+- One freeze for everything that waits (MMIO read, divide, arbiter): the same rule
+  as the 5-stage core.
+- `ecall` / `ebreak` do nothing (NOPs).
+
+Timing model (`model/rv32im_iss.py`, `ISS(core3=True)`; checked to the exact cycle
+on every test program):
+
+    cycles = instructions + 1 x (taken branches + JAL + JALR + mret + interrupts)
+             + 1 x (MMIO reads) + 33 x (divides) + 2
+
+The 5-stage core pays 2 per taken branch and 3 at the end. Other timing numbers
+(`TIMING_CORE3` in the ISS): a load samples its MMIO register 2 edges after it
+enters EX, a store writes 3 edges after; the cycle counter read is 1 cycle "late",
+a clear 3.
+
+### 9.2 CSRs
+
+| CSR | Address | What |
+|-----|---------|------|
+| `mstatus` | `0x300` | bit 3 MIE (interrupts on), bit 7 MPIE (MIE before the interrupt); the other bits read back what was written |
+| `mie` | `0x304` | bit 11 MEIE (the external interrupt on) |
+| `mtvec` | `0x305` | handler address (the low 2 bits are ignored: direct mode only) |
+| `mscratch` | `0x340` | free for the handler |
+| `mepc` | `0x341` | where to go back to |
+| `mcause` | `0x342` | `0x8000000B` (machine external interrupt) after an interrupt |
+| `mip` | `0x344` | read only: bit 11 = the interrupt line right now |
+| `cycle` / `mcycle`, `instret` / `minstret` | `0xC00` / `0xB00`, `0xC02` / `0xB02` | low 32 bits of the counters, read only |
+
+Any other CSR reads 0 and ignores writes.
+
+All `csrrw / csrrs / csrrc` and their `i` forms. `csrrs / csrrc` with `rs1 = x0`
+(or `zimm = 0`) only read.
+
+### 9.3 The interrupt
+
+Lane H's jump detector (`rtl/lanes/jump_unit.v`) has a new output, `jumped`: 1 in the
+cycle whose edge records a jump. It sets a latch in `market_regs.v`:
+
+| Register | Address | Read | Write |
+|----------|---------|------|-------|
+| `IRQ` | `0xF000_0340` (lane H + `0x40`) | bit 0 pending, bit 1 enable | bit 1 = enable; bit 0 = 1 clears pending (0 leaves it) |
+| `IRQ_T` | `0xF000_0344` (lane H + `0x44`) | core H's cycle counter at the last jump (= lane H's TIN of that book change) | - |
+
+- The line to core H is `pending AND enable`. Both are 0 after reset.
+- A jump sets pending even while disabled.
+- A jump on the same edge as a clear wins (pending stays 1): no jump is lost.
+- START and CFG don't touch the latch. A jump on the very edge lane H's book is
+  emptied is not a jump (the detector is emptied too).
+- Lanes L and M have no `IRQ` / `IRQ_T` (read 0, writes ignored). Only core H (or
+  core L once core H has finished) can write it.
+
+Core H takes the interrupt in FD, in a cycle that is not frozen, when all of these hold:
+`irq`, `mstatus.MIE`, `mie.MEIE`, the instruction in EX is not a CSR instruction (so
+a `csrci mstatus, 8` takes effect before the very next instruction), and EX is not
+taking a branch / jump / mret (the FD instruction is on the wrong path then).
+
+Then, on that edge: `mepc` = the FD instruction's address (it runs after `mret`),
+`mcause = 0x8000000B`, `MPIE = MIE`, `MIE = 0`, the FD instruction becomes a bubble
+and the next fetch is `mtvec`. Cost: 1 cycle, like a taken branch.
+
+`mret` (in EX): `MIE = MPIE`, `MPIE = 1`, jump to `mepc`. Cost: 1 cycle.
+
+### 9.4 Software
+
+- `sw/lib/hal.h`: `irq_latch(enable)`, `irq_ack()`, `irq_status()`, `irq_time()`,
+  `irq_handler_set(fn)`, `irq_core_on()`, `irq_core_off()`.
+- A handler is a normal C function with `__attribute__((interrupt("machine")))`: GCC
+  saves what it uses and ends it with `mret`. It must call `irq_ack()`, or the same
+  jump interrupts again straight away.
+- `sw/programs/lane_demo3`: lane H's reaction to price jumps, polling against the
+  interrupt, on the same feed. Model and simulation: polling sees 3 jumps with 2
+  reactions (two jumps landed in one work unit), latency 16 to 58 cycles, average 37;
+  the interrupt reacts to all 3 in 12 cycles each, 3.08x faster on average.
+
+### 9.5 Tests
+
+| Test | What it proves |
+|------|----------------|
+| `py_iss` (section 10), `py_irq_model` | the timing model, mret, the CSRs, when the interrupt is taken and when not; the latch model, also inside the market model |
+| `core3` | 25 programs (14 directed, 10 random, smoke) on the 3-stage core vs the ISS: registers, memory, MMIO writes, exact cycles |
+| `core3_freeze` | all of them again with 30% random freezes: same results |
+| `core3_irq` | 8 programs with a handler and jumps on chosen edges: on a taken branch, on the wrong-path instruction, during a divide, during an MMIO stall, with MIE = 0, with MEIE = 0, MPIE cleared before mret, back to back, next to CSR instructions |
+| `jump_unit` (J4), `market_regs` (M12) | the `jumped` pulse on every one of 30,000 edges; the latch, `IRQ_T`, clear vs jump, ownership |
+| `soc_h3` | the whole system with `CORE_H_KIND = 1` running `lane_demo3`: every core's text = the three-core model, byte for byte |
+
+## 10. Sign-off
 
 - Bharat: ______ (date ______)
 - Bhavya: ______ (date ______)
