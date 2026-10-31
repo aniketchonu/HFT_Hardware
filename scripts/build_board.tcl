@@ -12,7 +12,9 @@
 # images the simulations run. They are baked into the block RAMs of the bitstream.
 # That is core L's program; a program for three cores (Step 15) also has m/ and h/
 # subfolders with core M's and core H's images. Cores without a program don't run
-# (Vivado leaves them out of the chip).
+# (Vivado leaves them out of the chip). A program made for core H = the 3-stage core
+# with the interrupt (Step 28, lane_demo3) has h/core_h_kind.txt = 1: then top_board.v
+# gets CORE_H_KIND 1. Every other program builds exactly the same design as before.
 #
 # Steps: synthesis -> place -> route -> reports -> bitstream. No Vivado project,
 # everything goes to build/board/<program>/:
@@ -63,6 +65,11 @@ foreach {sub bit name} {m 2 M h 4 H} {
     }
 }
 puts $fh "`define BOARD_CORES 3'd$cores"
+# which core H (Step 28): 1 = the 3-stage core with the interrupt
+set core_h_kind 0
+set kf [file join $vec h core_h_kind.txt]
+if {[file exists $kf]} { set kh [open $kf r]; set core_h_kind [string trim [read $kh]]; close $kh }
+puts $fh "`define BOARD_CORE_H_KIND $core_h_kind"
 set n_cores [expr {($cores & 1) + (($cores >> 1) & 1) + (($cores >> 2) & 1)}]
 # cores with the same program image: Vivado puts two identical program memories
 # (read-only, one port each) into the same block RAMs, one on each port (seen in
@@ -83,7 +90,7 @@ puts $fh "`define BOARD_FEED_INIT \"$feed\""
 close $fh
 
 # ---------------- sources ----------------
-set src [glob [file join $root rtl core *.v]]
+set src [concat [glob [file join $root rtl core *.v]] [glob [file join $root rtl core3 *.v]]]
 foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
            rtl/periph/sync_fifo.v rtl/periph/uart_merger.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
            rtl/mmio/mailbox3.v rtl/mem/shared_ram.v rtl/mem/arbiter3.v
@@ -97,7 +104,7 @@ read_xdc [file join $root constraints nexys_a7.xdc]
 
 # ---------------- synthesis + implementation ----------------
 synth_design -top top_board -part $part \
-    -include_dirs [list [file join $root rtl include] [file join $root rtl core] $out] \
+    -include_dirs [list [file join $root rtl include] [file join $root rtl core] [file join $root rtl core3] $out] \
     -verilog_define BOARD_BUILD
 opt_design
 if {$explore} {
@@ -130,7 +137,7 @@ set n_latch  [llength [get_cells -hier -quiet -filter {REF_NAME =~ LD*}]]
 
 set ok 1
 set lines {}
-lappend lines "program        $prog ($n_cores core(s))[expr {$explore ? ", explore settings" : ""}]"
+lappend lines "program        $prog ($n_cores core(s))[expr {$explore ? ", explore settings" : ""}][expr {$core_h_kind ? ", core H = 3-stage core" : ""}]"
 lappend lines "clock          50 MHz (20 ns)"
 if {$wns >= 0} { lappend lines "timing  OK     WNS = $wns ns (setup slack, must be >= 0)" } else {
     lappend lines "timing  FAIL   WNS = $wns ns: the design is too slow for 50 MHz"; set ok 0 }
