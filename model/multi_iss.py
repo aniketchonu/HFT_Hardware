@@ -31,17 +31,22 @@ system, each core's lane counter = its own counter) and the mailbox
 the model runs them in edge order too: on an edge, first the shared RAM's grant, then
 the reads, then the writes (a read sees the registers after the edge before). A core's
 SYS_EXIT store is ordered the same way: from then on core L may use that core's lane.
+
+Step 28: a core can be core H's 3-stage core (option {"core3": True}). Its loads and
+stores ask one edge earlier (its memory stage is the 3rd, not the 4th: ISS.t["ask_edge"]),
+and its interrupt line is lane H's latch in the market (market_model.Market.irq_line).
 """
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hw_defs as H                                                  # noqa: E402
-from rv32im_iss import ISS, PIPE_FILL, SimError, is_div, is_shared, sx   # noqa: E402
+from rv32im_iss import ISS, SimError, is_div, is_shared, sx   # noqa: E402
 from market_model import Market, owns as market_owns                 # noqa: E402
 from mailbox_model import Mailbox, owns as mailbox_owns              # noqa: E402
 
-ASK_EDGE = 4                     # model cycles before the instruction -> edge of its MEM cycle
+ASK_EDGE = 4                     # 5-stage core: model cycles before the instruction -> edge of its MEM
+                                 # cycle (each core's own value: ISS.t["ask_edge"])
 PRIORITY = (2, 0, 1)             # H, L, M
 SHARED_WORDS = H.MEM_SHARED_BYTES // 4
 
@@ -69,6 +74,15 @@ def mem_access(core):
     return None
 
 
+class _MarketIrq:
+    """core H's interrupt source in the system: lane H's latch (market_regs.v irq_h)"""
+    def __init__(self, market):
+        self.market = market
+
+    def line(self, e):
+        return self.market.irq_line(e)
+
+
 class TriCore:
     def __init__(self, programs, shared_init=(), feed=None, options=None):
         """options: optional list, one dict per core, passed to ISS (Phase 3), e.g.
@@ -86,6 +100,8 @@ class TriCore:
             if self.market is not None:
                 c.market = self.market
                 self.market.bases[i] = c.counter_base
+                if c.core3:
+                    c.irq = _MarketIrq(self.market)          # Step 28: lane H's interrupt line
             self.cores.append(c)
         if self.market is not None:
             self.market.owner_done = (lambda lane, e: self.exit_edge[lane] is not None
@@ -99,7 +115,7 @@ class TriCore:
 
     def cycles(self, i):
         """cycles from reset release to the SYS_EXIT store, like tb_core's C8"""
-        return self.cores[i].model_cycles() + PIPE_FILL
+        return self.cores[i].core_cycles()
 
     def _step(self, i, edge=None):
         c = self.cores[i]
@@ -122,7 +138,7 @@ class TriCore:
             e_min = min(self.pending[i][0] for i in asking) if asking else None
             # a core that could still ask on an edge <= e_min has to be run first
             free = [i for i in range(n) if not self.done[i] and self.pending[i] is None
-                    and (e_min is None or self.cores[i].model_cycles() + ASK_EDGE <= e_min)]
+                    and (e_min is None or self.cores[i].model_cycles() + self.cores[i].t["ask_edge"] <= e_min)]
             if free:
                 i = min(free, key=lambda k: (self.cores[k].model_cycles(), k))
                 acc = mem_access(self.cores[i])
@@ -130,7 +146,7 @@ class TriCore:
                     self._step(i)
                 else:
                     c = self.cores[i]
-                    e = c.model_cycles() + ASK_EDGE
+                    e = c.model_cycles() + c.t["ask_edge"]
                     if acc[1] and is_div(c.imem[c.pc // 4 + 1] if c.pc // 4 + 1 < len(c.imem) else 0):
                         e += c.div_penalty               # a store waits for the divide behind it
                     self.pending[i] = (e, acc[0], acc[1])

@@ -34,6 +34,10 @@
 // lane with its own strategy; Step 16), lane_demo2 (the same in software and then on
 // the lane hardware: EMA, slope, jump detector, risk checks; Step 23).
 //
+// Step 28: with the parameter CORE_H_KIND = 1, hft_soc builds core H as the 3-stage
+// core with the interrupt, and the list is soc_h3.lst (+SOCLIST=soc_h3): lane_demo3
+// (lane H reacting to price jumps, polling against the interrupt).
+//
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
 // Run:  python scripts/run_tests.py soc
@@ -42,6 +46,7 @@
 `timescale 1ns/1ps
 
 module tb_soc;
+    parameter CORE_H_KIND = 0;          // Step 28: 1 = core H is the 3-stage core
     localparam T = 10, CPB = 8, MAXB = 8192;
 
     reg  clk = 0, rst_n = 0;
@@ -55,7 +60,7 @@ module tb_soc;
     wire [31:0] pc;
     wire [63:0] cycle_count;
 
-    hft_soc #(.CLKS_PER_BIT(CPB)) dut (
+    hft_soc #(.CLKS_PER_BIT(CPB), .CORE_H_KIND(CORE_H_KIND)) dut (
         .clk(clk), .rst_n(rst_n), .core_on(core_on), .uart_txd(txd), .uart_rxd(rxd), .ext_freeze(1'b0),
         .exited(exited), .exit_valid(exit_valid), .exit_code(exit_code), .cycle_count(cycle_count), .pc(pc));
 
@@ -128,7 +133,7 @@ module tb_soc;
     // ---- checking ----
     integer errors = 0, prog_errors = 0;
     reg [8*64-1:0]  prog, name_in;
-    reg [8*512-1:0] vec_dir, fname, cdir;
+    reg [8*512-1:0] vec_dir, fname, cdir, soc_list;
     reg [7:0]  exp_b [0:3*MAXB-1];
     integer    n_exp [0:2];
     reg [31:0] load_buf [0:4095];
@@ -290,7 +295,8 @@ module tb_soc;
     initial begin
         n_got[0] = 0; n_got[1] = 0; n_got[2] = 0;
         if (!$value$plusargs("VECDIR=%s", vec_dir)) vec_dir = "tb/vectors";
-        $sformat(fname, "%0s/core/soc.lst", vec_dir);
+        if (!$value$plusargs("SOCLIST=%s", soc_list)) soc_list = "soc";
+        $sformat(fname, "%0s/core/%0s.lst", vec_dir, soc_list);
         lst = $fopen(fname, "r");
         if (lst == 0) begin
             $display("FAIL cannot open %0s (run python model/gen_core_vectors.py)", fname);
@@ -304,7 +310,8 @@ module tb_soc;
         end
         $fclose(lst);
         $display("%0d programs, %0d errors", n_prog, errors);
-        if (n_prog < 2) begin $display("FAIL too few programs"); errors = errors + 1; end
+        // the main list must have several programs; soc_h3 (Step 28) has lane_demo3 alone
+        if (n_prog < ((soc_list == "soc") ? 2 : 1)) begin $display("FAIL too few programs"); errors = errors + 1; end
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;

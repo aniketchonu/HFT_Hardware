@@ -6,8 +6,10 @@ from model/jump_model.py.
     python model/gen_jump_vectors.py
 
 Writes tb/vectors/jump/jump_vec.txt, one line per clock edge (hex):
-    "clear cfg_wr cfg_t cfg_n upd bid ask  t n step cool count cooling"
-inputs during the cycle before the edge, then what the unit must hold after it.
+    "clear cfg_wr cfg_t cfg_n upd bid ask  t n step cool count cooling  jumped"
+inputs during the cycle before the edge, then what the unit must hold after it, and
+(Step 28) whether that edge records a jump (jump_unit.v's `jumped`, which sets lane H's
+interrupt latch; also 1 when count is already stuck at 255).
 The edges cover: the first price after a clear (no jump), small steps, jumps up and
 down, a step exactly T (not a jump) and T + 1 (a jump), a jump during a cool-down
 (starts it again), N = 0 (counted, nothing blocked) and N = 15, T and N written in
@@ -20,7 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from jump_model import EMPTY, N_RESET, T_RESET, jump_step          # noqa: E402
+from jump_model import EMPTY, N_RESET, T_RESET, is_jump, jump_step         # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "tb/vectors/jump"
@@ -35,13 +37,14 @@ def edges(seed=21):
     def edge(clear=0, cfg=None, upd=0, bid=0, ask=0):
         nonlocal st, t, n
         ct, cn = cfg if cfg else (0, 0)
+        jumped = int(not clear and bool(upd) and is_jump(st, bid, ask, t))
         if clear:
             st = EMPTY
         elif upd:
             st = jump_step(st, bid, ask, t, n)
         if cfg:
             t, n = ct, cn
-        rows.append((clear, int(bool(cfg)), ct, cn, upd, bid, ask, t, n, st.step, st.cool, st.count, int(st.cool != 0)))
+        rows.append((clear, int(bool(cfg)), ct, cn, upd, bid, ask, t, n, st.step, st.cool, st.count, int(st.cool != 0), jumped))
 
     edge(upd=1, bid=1000, ask=1002)            # first price: remembered only
     edge(upd=1, bid=1010, ask=1012)            # step 20: no jump (N 0 anyway)
@@ -85,11 +88,11 @@ def main():
     rows = edges()
     with open(OUT / "jump_vec.txt", "w", newline="\n") as f:
         for row in rows:
-            clear, cfgw, ct, cn, upd, bid, ask, t, n, step, cool, count, cooling = row
+            clear, cfgw, ct, cn, upd, bid, ask, t, n, step, cool, count, cooling, jumped = row
             f.write(f"{clear:x} {cfgw:x} {ct:04x} {cn:x} {upd:x} {bid:04x} {ask:04x} "
-                    f"{t:04x} {n:x} {step:04x} {cool:x} {count:02x} {cooling:x}\n")
+                    f"{t:04x} {n:x} {step:04x} {cool:x} {count:02x} {cooling:x} {jumped:x}\n")
     print(f"jump: {len(rows)} edges, {sum(1 for x in rows if x[12])} cooling, "
-          f"{sum(1 for a, b in zip(rows, rows[1:]) if b[11] > a[11])} jumps")
+          f"{sum(1 for x in rows if x[13])} jumps")
 
 
 if __name__ == "__main__":

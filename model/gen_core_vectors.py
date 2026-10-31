@@ -34,6 +34,11 @@ Suites:
     custom_lm custom_l + custom_m (the freeze test, which does not check exact cycles)
     r4        programs that divide (directed div and cycle_read, smoke, 10 random) with
               core M's radix-4 divide cost (17 extra cycles instead of 33)
+    core3     Step 28, core H's 3-stage core (rtl/core3): the directed programs, 10
+              random and smoke, with the 3-stage core's timing (h3_* folders)
+    irq       Step 28: the interrupt on the 3-stage core. Hand-written programs with a
+              handler; tb_core's pretend interrupt device raises the line on the edges
+              in each folder's irq_at.txt (model/irq_model.py has the same device)
     soc       programs for the full-system test tb_soc (real UART and counter):
               soc_echo (receive bytes, send them back + 1), cycle_read, smoke,
               board_check (the program for the board, sw/programs/board_check),
@@ -44,6 +49,8 @@ Suites:
               Step 16); the last five get the demo feed
               tb/vectors/feed/feed.hex. The list's third column says which cores
               run (1 = core L alone, 7 = all three)
+    soc_h3    Step 28: the same for the system with core H = the 3-stage core
+              (hft_soc CORE_H_KIND = 1): lane_demo3 (lane H polling vs the interrupt)
 
 The expected answers always come from the ISS. For the C programs, the saved program
 (imem.hex / dmem.hex) is re-run on the ISS every time, so its answers stay right
@@ -64,8 +71,10 @@ import hw_defs as H                                   # noqa: E402
 from rv32_asm import (R_OPS, I_OPS, SHIFT_I, LOADS, STORES, BRANCHES, NOP, I,   # noqa: E402
                       r_op, i_op, load, store, branch, lui, auipc, jal, jalr, li, write_hex)
 from rv32_asm import ema_upd, ema_rd, mac_clr, mac, mac_rd                         # noqa: E402
-from rv32im_iss import (ISS, load_hex_words, PIPE_FILL, TAKEN_PENALTY,  # noqa: E402
-                        MMIO_READ_PENALTY, DIV_PENALTY)
+from rv32_asm import (csrrw, csrrs, csrrc, csrrsi, csrrci, mret, CSR_MSTATUS, CSR_MIE,  # noqa: E402
+                      CSR_MTVEC, CSR_MEPC, CSR_MCAUSE, CSR_MIP, CSR_MSCRATCH)
+from irq_model import IrqDevice                                                     # noqa: E402
+from rv32im_iss import ISS, load_hex_words, MMIO_READ_PENALTY  # noqa: E402
 from multi_iss import TriCore                                            # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,7 +95,7 @@ HI_OFF = H.ADDR_CYCLE + H.CYCLE_HI_OFF - MMIO_BASE
 
 NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 
-# the core's timing model lives in rv32im_iss.py (PIPE_FILL, TAKEN_PENALTY, ...)
+# the cores' timing models live in rv32im_iss.py (TIMING_5STAGE, TIMING_CORE3, ...)
 
 
 # Phase 3: core M has the radix-4 divider (rtl/core/Div_R4.v): a divide sits in EX for
@@ -94,12 +103,11 @@ NO_DIV = [n for n in R_OPS if n not in ("div", "divu", "rem", "remu")]
 # (and the custom_m / r4 suites) use the same options.
 R4_DIV_PENALTY = 17
 CORE_OPTS = [{"ema": True}, {"mac": True, "div_penalty": R4_DIV_PENALTY}, {}]      # cores L, M, H
-
-
-def core_cycles(r, div_penalty=DIV_PENALTY):
-    """exact cycle count the core must take for an ISS RunResult"""
-    return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads
-            + div_penalty * r.divs + PIPE_FILL)
+# Step 28: core H's 3-stage core (rtl/core3/RISCV_CPU3.v). hft_soc.v builds it for core H
+# with CORE_H_KIND = 1; the default (0) keeps the 5-stage core, so CORE_OPTS stays as it is
+# and the 3-stage core has its own suites and its own system build.
+CORE3_OPTS = {"core3": True}
+CORE_OPTS_H3 = CORE_OPTS[:2] + [CORE3_OPTS]
 
 
 def prologue():
@@ -114,15 +122,21 @@ def epilogue(exit_reg=0):
 # ============================================================================
 # writing one program + its expected results
 # ============================================================================
-def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False, feed=None, opts=None):
+def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False, feed=None, opts=None,
+         irq_at=None):
     """run prog on the ISS and write the vector folder. Returns the cycle limit.
     rx_bytes: bytes the UART receives (soc tests); the ISS models RX with them.
     must_pass: the program checks itself (C programs); exit code must be 0.
     feed: market feed words: the ISS models the feed unit + order book (Step 10), and
     the folder gets feed.hex (loaded into the feed memory by tb_soc / the board build)
     and check_dmem (tb_soc also compares all of D-BRAM with the model).
-    opts: ISS options for a Phase 3 core, e.g. {"ema": True} (docs/PHASE3_SPEC.md)."""
+    opts: ISS options for a Phase 3 core, e.g. {"ema": True} (docs/PHASE3_SPEC.md).
+    irq_at: (3-stage core, Step 28) edges on which tb_core's pretend interrupt device sees
+    a jump; written to irq_at.txt, and the ISS gets the same device."""
     iss = ISS(prog, dmem, **(opts or {}))
+    if irq_at is not None:
+        iss.irq_dev = IrqDevice(irq_at)
+        iss.irq = iss.irq_dev
     if feed is not None:
         iss.attach_market(feed)
     if rx_bytes is not None:
@@ -155,8 +169,8 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
     with open(d / "exp_mmio.txt", "w") as f:
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
-    write_cycles(d, r, iss.div_penalty)
-    for f in ("feed.hex", "check_dmem"):
+    write_cycles(d, r, iss)
+    for f in ("feed.hex", "check_dmem", "irq_at.txt"):
         if (d / f).exists():
             (d / f).unlink()
     if feed is not None:
@@ -168,16 +182,22 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
         # the sender waits until this many bytes came out of TX (the program is then
         # ready to receive; the board has a 1-byte RX register, so earlier bytes would be lost)
         (d / "rx_wait.txt").write_text(f"{tx_before_rx[0] if tx_before_rx else 0}\n")
-    return 2 * core_cycles(r, iss.div_penalty) + 200      # cycle limit: twice the exact count (room for random freezes)
+    if irq_at is not None:
+        (d / "irq_at.txt").write_text("".join(f"{e}\n" for e in sorted(irq_at)))
+    return 2 * iss.core_cycles() + 200      # cycle limit: twice the exact count (room for random freezes)
 
 
-def write_cycles(d, r, div_penalty=DIV_PENALTY):
+def write_cycles(d, r, iss):
+    """exp_cycles.txt: the exact cycle count (tb_core C8), the MMIO loads (C9), and how
+    the count is made up (the timing model of that kind of core, rv32im_iss.py)"""
+    t = iss.t
     with open(d / "exp_cycles.txt", "w") as f:
-        f.write(f"{core_cycles(r, div_penalty)}\n")
+        f.write(f"{iss.core_cycles()}\n")
         f.write(f"{r.mmio_reads}\n")
-        f.write(f"# {r.steps} instructions + {TAKEN_PENALTY} x {r.taken} taken branches/jumps"
-                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {div_penalty} x {r.divs} divides"
-                f" + {PIPE_FILL} pipeline fill\n")
+        f.write(f"# {r.steps} instructions + {t['taken_penalty']} x {r.taken} taken branches/jumps"
+                f" + {MMIO_READ_PENALTY} x {r.mmio_reads} MMIO reads + {iss.div_penalty} x {r.divs} divides"
+                + (f" + 1 x {r.traps} interrupts" if iss.core3 else "")
+                + f" + {t['pipe_fill']} pipeline fill\n")
 
 
 def write_list(suite, entries):
@@ -185,7 +205,7 @@ def write_list(suite, entries):
     (bit 0 L, 1 M, 2 H; Step 15)"""
     with open(OUT / f"{suite}.lst", "w") as f:
         for e in entries:
-            extra = f" {e[2] if len(e) > 2 else 1}" if suite == "soc" else ""
+            extra = f" {e[2] if len(e) > 2 else 1}" if suite.startswith("soc") else ""
             f.write(f"{e[0]} {e[1]}{extra}\n")
 
 
@@ -1027,11 +1047,13 @@ def compiled(name, rebuild, rx_bytes=None, feed=None):
     return emit(name, prog, dmem, max_steps=5_000_000, rx_bytes=rx_bytes, must_pass=True, feed=feed)
 
 
-def compiled_tri(name, rebuild, feed=None):
+def compiled_tri(name, rebuild, feed=None, options=None):
     """A C program that runs on all three cores (Step 15): the same image in each
     core's I-BRAM / D-BRAM. model/multi_iss.py runs the three in lockstep. The folder
     gets core L's files, and m/ and h/ with core M's and core H's (same images, their
-    own answers). Returns the cycle limit, or None."""
+    own answers). options: the three cores' ISS options (default CORE_OPTS; Step 28:
+    CORE_OPTS_H3 for a system with core H = the 3-stage core). Returns the cycle
+    limit, or None."""
     build = ROOT / "build" / name
     have = (OUT / name / "imem.hex").exists()
     if rebuild or not have:
@@ -1044,7 +1066,7 @@ def compiled_tri(name, rebuild, feed=None):
         elif "No RISC-V compiler" not in r.stdout + r.stderr:
             raise SystemExit(f"{name}: compile failed\n{r.stdout}{r.stderr}")
         elif have:
-            return compiled_tri(name, False, feed)
+            return compiled_tri(name, False, feed, options)
         else:
             print(f"{name}: no RISC-V compiler and no saved program; left out")
             return None
@@ -1052,7 +1074,7 @@ def compiled_tri(name, rebuild, feed=None):
         prog = load_hex_words(OUT / name / "imem.hex")
         dmem = load_hex_words(OUT / name / "dmem.hex")
         print(f"{name}: saved program, answers re-made by the three-core model (--rebuild-c to recompile)")
-    sim = TriCore([(prog, dmem)] * 3, feed=feed, options=CORE_OPTS).run()
+    sim = TriCore([(prog, dmem)] * 3, feed=feed, options=options or CORE_OPTS).run()
     d = OUT / name
     for i, sub in enumerate(("", "m", "h")):
         c = sim.cores[i]
@@ -1074,7 +1096,199 @@ def compiled_tri(name, rebuild, feed=None):
     if feed is not None:
         with open(d / "feed.hex", "w", newline="\n") as f:
             f.writelines(f"{w:016X}\n" for w in feed)
+    # Step 28: the board build (scripts/build_board.tcl) reads which core H to build
+    kind = d / "h" / "core_h_kind.txt"
+    if (options or CORE_OPTS)[2].get("core3"):
+        kind.write_text("1\n")
+    elif kind.exists():
+        kind.unlink()
     return 2 * max(sim.cycles(i) for i in range(3)) + 200
+
+
+# ============================================================================
+# Step 28: the interrupt on core H's 3-stage core (docs/PHASE3_SPEC.md).
+# Every program: a handler at the end of the program (mtvec), the interrupt enabled
+# (pretend device enable, mie.MEIE, mstatus.MIE), then the body. The handler counts
+# the interrupts in x28, stores mepc and mcause of each one to D-BRAM (0x100 + 4n,
+# 0x200 + 4n), clears the device's pending bit and returns. Registers x24..x28 belong
+# to the handler; the bodies don't use them, so the body's registers must come out
+# exactly as if no interrupt had happened (exp_regs.hex, from the ISS).
+# The edges of the "jumps" are picked from a run of the model (pick_edges): so each
+# program hits the instruction it means to (a branch, a divide, an MMIO stall, ...).
+# ============================================================================
+IRQ_OFF = H.ADDR_LANE_H + H.LANE_IRQ_OFF - MMIO_BASE                   # 0x340
+IRQ_CLEAR = H.IRQ_ENABLE | H.IRQ_PENDING                              # clear, stay enabled
+
+
+def irq_handler():
+    return [i_op("addi", 28, 28, 1),                                  # one more interrupt
+            csrrs(27, CSR_MEPC, 0), csrrs(26, CSR_MCAUSE, 0),
+            i_op("slli", 25, 28, 2), r_op("add", 25, 25, DBASE),
+            store("sw", 27, 25, 0x100), store("sw", 26, 25, 0x200),   # where it was, why
+            i_op("addi", 24, 0, IRQ_CLEAR), store("sw", 24, MMIO, IRQ_OFF),
+            mret()]
+
+
+def irq_program(body, exit_reg=0, mie_on=True):
+    """prologue + interrupt set-up + body + exit, with the handler after it"""
+    def build(handler_addr):
+        p = prologue() + li(28, 0)
+        p += li(5, handler_addr) + [csrrw(0, CSR_MTVEC, 5)]
+        p += li(5, 1 << 11) + [csrrs(0, CSR_MIE, 5)]                   # mie.MEIE
+        p += [i_op("addi", 5, 0, H.IRQ_ENABLE), store("sw", 5, MMIO, IRQ_OFF)]
+        if mie_on:
+            p += [csrrsi(0, CSR_MSTATUS, 8)]                          # mstatus.MIE
+        return p + body + epilogue(exit_reg)
+    p = build(0)
+    p = build(4 * len(p))                                             # same length: li is always 2 words
+    return p + irq_handler()
+
+
+def irq_trace(prog, dmem, irq_at):
+    """run the 3-stage core's model: [(pc, edge)] per instruction, edge = the one after
+    which it sits in FD for the last time (a jump on that edge interrupts it)"""
+    iss = ISS(prog, dmem, **CORE3_OPTS)
+    iss.irq_dev = IrqDevice(irq_at)
+    iss.irq = iss.irq_dev
+    tr = []
+    while not iss.result.reason and iss.result.steps < 100_000:
+        iss.take_interrupt()
+        tr.append((iss.pc, iss.fd_edge()))
+        iss.step()
+        iss.result.steps += 1
+    return tr
+
+
+def body_pc(prog, body_index):
+    """address of body instruction number body_index (the body comes right before the
+    epilogue's 2 instructions and the handler)"""
+    return 4 * (len(prog) - len(irq_handler()) - 2 - BODY_LEN[0] + body_index)
+
+
+BODY_LEN = [0]
+
+
+def pick_edges(prog, dmem, targets):
+    """targets: list of (pc, nth occurrence, edge offset). One after the other: run the
+    model with the edges so far, find the instruction, put a jump on the edge where it
+    sits in FD (+ offset). Returns the edge list."""
+    edges = []
+    for pc, nth, off in targets:
+        hits = [m for p_, m in irq_trace(prog, dmem, edges) if p_ == pc]
+        edges.append(hits[nth] + off)
+    return edges
+
+
+def irq_case(body, targets, dmem=(), exit_reg=0, mie_on=True):
+    """build one interrupt program; targets: (body index, nth time, edge offset)"""
+    BODY_LEN[0] = len(body)
+    prog = irq_program(body, exit_reg, mie_on)
+    edges = pick_edges(prog, dmem, [(body_pc(prog, i), n, o) for i, n, o in targets])
+    return prog, list(dmem), edges
+
+
+def irq_basic():
+    """one interrupt in the middle of straight-line code with forwarding chains"""
+    body = li(1, 3) + [r_op("add", 2, 1, 1), r_op("add", 3, 2, 1), r_op("sub", 4, 3, 2),
+                       r_op("xor", 5, 4, 3), r_op("add", 6, 5, 5), store("sw", 6, DBASE, 0)]
+    return irq_case(body, [(4, 0, 0)], exit_reg=6)
+
+
+def irq_branch():
+    """interrupts on a taken branch, on the wrong-path instruction behind it (must not
+    be taken there: it goes to the branch target), on a branch target, after a loop"""
+    body = [i_op("addi", 1, 0, 6), i_op("addi", 2, 0, 0),
+            r_op("add", 2, 2, 1), i_op("addi", 1, 1, -1), branch("bne", 1, 0, -8),   # loop: 2, 3, 4
+            i_op("addi", 3, 2, 1), store("sw", 3, DBASE, 0)]
+    return irq_case(body, [(4, 0, 0),        # the branch itself
+                           (4, 2, 1),        # edge after the branch: FD holds the wrong-path instruction
+                           (2, 4, 0),        # a branch target (EX holds the bubble)
+                           (5, 0, 0)], exit_reg=3)
+
+
+def irq_div():
+    """interrupts while a divide works in EX (FD frozen: taken when the divide is done),
+    on the divide itself, and on a store with a divide right behind it"""
+    body = li(1, 1000) + [i_op("addi", 2, 0, 7), r_op("div", 3, 1, 2), r_op("add", 4, 3, 3),
+                          r_op("rem", 5, 1, 2), store("sw", 4, DBASE, 0), r_op("divu", 6, 1, 2),
+                          r_op("add", 7, 6, 5), store("sw", 7, DBASE, 4)]
+    # body: 0 lui, 1 addi (li), 2 addi, 3 div, 4 add, 5 rem, 6 sw, 7 divu, 8 add, 9 sw
+    return irq_case(body, [(3, 0, 10),       # jump while the first divide works in EX (add waits in FD)
+                           (5, 0, 0),        # on rem
+                           (6, 0, 0)], exit_reg=7)    # on a store with a divide right behind it
+
+
+def irq_mmio():
+    """a jump while an MMIO load stalls in WB: taken on the instruction the stall holds
+    in FD; and interrupts next to MMIO loads and an MMIO store"""
+    body = [load("lw", 1, MMIO, ID_OFF), r_op("add", 2, 1, 1), load("lw", 3, MMIO, STATUS_OFF),
+            load("lw", 4, MMIO, ID_OFF), store("sb", 2, MMIO, TX_OFF), load("lw", 5, MMIO, IRQ_OFF),
+            r_op("add", 6, 5, 4), store("sw", 6, DBASE, 0)]
+    return irq_case(body, [(1, 0, 1),        # jump while the first load stalls in WB
+                           (4, 0, 0),        # on the UART store
+                           (6, 0, 0)], exit_reg=6)
+
+
+def irq_masked():
+    """MIE = 0: the jump waits; it is taken right after MIE is set again (but not on the
+    instruction just behind the CSR instruction); mip shows the line meanwhile"""
+    body = [csrrci(0, CSR_MSTATUS, 8), i_op("addi", 1, 0, 1), i_op("addi", 2, 0, 2),
+            csrrs(3, CSR_MIP, 0), i_op("addi", 4, 0, 4), csrrsi(0, CSR_MSTATUS, 8),
+            i_op("addi", 5, 0, 5), i_op("addi", 6, 0, 6), csrrs(7, CSR_MIP, 0),
+            store("sw", 3, DBASE, 0), store("sw", 7, DBASE, 4)]
+    return irq_case(body, [(1, 0, 0)], exit_reg=5)
+
+
+def irq_back2back():
+    """a jump on the very edge the handler clears pending: the jump wins, so the
+    interrupt is taken again straight after mret (back to back, same mepc); then a jump
+    while the second handler runs, before its clear: the clear wipes it (not taken)"""
+    body = [i_op("addi", 1, 0, k) for k in range(1, 13)] + [store("sw", 1, DBASE, 0)]
+    BODY_LEN[0] = len(body)
+    prog = irq_program(body, 1)
+    clear_pc = 4 * (len(prog) - len(irq_handler()) + 8)              # the handler's clearing store
+    store_edge = ISS([], **CORE3_OPTS).t["store_edge"]
+    edges = pick_edges(prog, [], [(body_pc(prog, 3), 0, 0)])
+    m1 = [m for p_, m in irq_trace(prog, [], edges) if p_ == clear_pc][0]
+    edges.append(m1 + store_edge)                                     # on the clear's own edge
+    m2 = [m for p_, m in irq_trace(prog, [], edges) if p_ == clear_pc][1]
+    edges.append(m2 + store_edge - 2)                                 # before the second clear
+    return prog, [], edges
+
+
+def irq_csr():
+    """CSR instructions next to the interrupt: the instruction right behind a CSR
+    instruction is never interrupted; mepc / mtvec / mscratch written and read back"""
+    # body: 0 csrrw, 1 addi, 2 csrrw, 3 csrrs, 4 addi, 5 csrrs mip, 6 csrrs, 7 addi, 8 sw
+    body = [csrrw(0, CSR_MSCRATCH, 0), i_op("addi", 1, 0, 9), csrrw(2, CSR_MSCRATCH, 1),
+            csrrs(3, CSR_MSCRATCH, 0), i_op("addi", 4, 3, 1), csrrs(5, CSR_MIP, 0),
+            csrrs(6, CSR_MSTATUS, 0), i_op("addi", 7, 6, 0), store("sw", 4, DBASE, 0)]
+    return irq_case(body, [(3, 0, 0),        # 3 and 4 are each right behind a CSR instruction: taken on 5
+                           (7, 0, 0)], exit_reg=4)    # 7 is right behind one: taken on 8
+
+
+def irq_bits():
+    """the other enable bits: mie.MEIE = 0 holds the interrupt off even with MIE = 1
+    (mip shows the line); and mret copies MPIE into MIE: with MPIE cleared first, MIE is
+    0 after mret, so a jump then waits until MIE is set again"""
+    # body: 0-1 li, 2 csrrc mie, 3-4 addi, 5 csrrs mip, 6 csrrs mie, 7-8 addi,
+    #       9-10 li, 11 csrrc mstatus, 12 auipc, 13 addi, 14 csrrw mepc, 15 mret,
+    #       16 csrrs mstatus, 17-18 addi, 19 csrrsi, 20-21 addi, 22-23 sw
+    body = li(1, 1 << 11) + [csrrc(0, CSR_MIE, 1), i_op("addi", 2, 0, 2), i_op("addi", 3, 0, 3),
+                             csrrs(4, CSR_MIP, 0), csrrs(0, CSR_MIE, 1), i_op("addi", 6, 0, 6),
+                             i_op("addi", 7, 0, 7)]
+    body += li(8, 0x80) + [csrrc(0, CSR_MSTATUS, 8), auipc(9, 0), i_op("addi", 9, 9, 16),
+                           csrrw(0, CSR_MEPC, 9), mret(),                 # to the next instruction
+                           csrrs(10, CSR_MSTATUS, 0), i_op("addi", 11, 0, 11), i_op("addi", 12, 0, 12),
+                           csrrsi(0, CSR_MSTATUS, 8), i_op("addi", 13, 0, 13), i_op("addi", 14, 0, 14),
+                           store("sw", 10, DBASE, 0), store("sw", 4, DBASE, 4)]
+    return irq_case(body, [(3, 0, 0),        # MEIE 0: waits; taken on 8 (7 is right behind csrrs mie)
+                           (16, 0, 0)], exit_reg=14)  # MIE 0 after mret: taken on 21
+
+
+IRQ_PROGRAMS = [("irq_basic", irq_basic), ("irq_branch", irq_branch), ("irq_div", irq_div),
+                ("irq_mmio", irq_mmio), ("irq_masked", irq_masked), ("irq_back2back", irq_back2back),
+                ("irq_csr", irq_csr), ("irq_bits", irq_bits)]
 
 
 # what board_check receives in the tests (scripts/board_check.py sends the same bytes)
@@ -1088,7 +1302,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed, p4_speed2) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed, p4_speed2, lane_demo3) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -1141,6 +1355,30 @@ def main():
                                     must_pass=True, opts=CORE_OPTS[1])))
     write_list("r4", r4)
     print(f"r4: {len(r4)} programs")
+
+    # Step 28: core H's 3-stage core, with its own timing (h3_* folders)
+    for old in OUT.glob("h3_*"):
+        shutil.rmtree(old)
+    h3 = []
+    for name, fn in DIRECTED:
+        prog, dmem = fn()
+        h3.append(("h3_" + name, emit("h3_" + name, prog, dmem, opts=CORE3_OPTS)))
+    for name, prog, dmem in random_programs(10, a.seed, a.length):
+        h3.append(("h3_" + name, emit("h3_" + name, prog, dmem, opts=CORE3_OPTS)))
+    if (OUT / "smoke" / "imem.hex").exists():
+        h3.append(("h3_smoke", emit("h3_smoke", load_hex_words(OUT / "smoke" / "imem.hex"),
+                                    load_hex_words(OUT / "smoke" / "dmem.hex"), max_steps=5_000_000,
+                                    must_pass=True, opts=CORE3_OPTS)))
+    write_list("core3", h3)
+    write_list("core3_all", [e for e in h3 if e[0] != "h3_cycle_read"])     # for the freeze test
+    print(f"core3: {len(h3)} programs")
+
+    irq = []
+    for name, fn in IRQ_PROGRAMS:
+        prog, dmem, edges = fn()
+        irq.append((name, emit(name, prog, dmem, opts=CORE3_OPTS, irq_at=edges)))
+    write_list("irq", irq)
+    print(f"irq: {len(irq)} programs")
 
     if not a.no_smoke:
         limit = compiled("smoke", a.rebuild_c)
@@ -1195,6 +1433,11 @@ def main():
         soc.append(("p4_speed2", p4s2))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
+
+    # Step 28: the system with core H = the 3-stage core (hft_soc CORE_H_KIND = 1); tb_soc
+    # runs this list with +SOCLIST=soc_h3. lane_demo3: lane H polling vs the interrupt.
+    ld3 = compiled_tri("lane_demo3", a.rebuild_c, feed=demo_feed(), options=CORE_OPTS_H3)
+    write_list("soc_h3", [("lane_demo3", ld3, 7)] if ld3 else [])
 
 
 if __name__ == "__main__":

@@ -57,6 +57,41 @@ CYCLE_CLEAR_OFFSET = 4        # after a write to CYCLE_LO (measured on the core)
 OP_CUSTOM0 = 0x0B             # core L: ema.upd (funct3 0), ema.rd (funct3 1)
 OP_CUSTOM1 = 0x2B             # core M: mac.clr (funct3 0), mac (1), mac.rd (2)
 
+# ---- core H's 3-stage core (Step 28, rtl/core3/RISCV_CPU3.v, docs/PHASE3_SPEC.md) ----
+# Every number the timing model uses, for each kind of core. ISS(core3=True) picks the
+# 3-stage set. Measured on the cores (tb_core C8 and the counter / market reads):
+#   pipe_fill           reset release -> the SYS_EXIT store's write edge, beyond the formula
+#   taken_penalty       cycles a taken branch / JAL / JALR (/ mret) costs
+#   cycle_read_offset   counter value = model cycles before the load + this
+#   cycle_clear_offset  a write to CYCLE_LO restarts the counter on edge model cycles + this
+#   load_edge           an MMIO load sees the devices as they are after edge model cycles + this
+#   store_edge          an MMIO store happens on edge model cycles + this
+#   ask_edge            the edge of the cycle a load / store asks the shared RAM's arbiter
+# The 3-stage core does its memory / MMIO access in WB, its 3rd stage, so its edges are
+# one earlier than the 5-stage core's (MEM is the 4th stage there).
+TIMING_5STAGE = {"pipe_fill": PIPE_FILL, "taken_penalty": TAKEN_PENALTY, "cycle_read_offset": CYCLE_READ_OFFSET,
+                 "cycle_clear_offset": CYCLE_CLEAR_OFFSET, "load_edge": MARKET_LOAD_EDGE,
+                 "store_edge": MARKET_STORE_EDGE, "ask_edge": 4}
+TIMING_CORE3 = {"pipe_fill": 2, "taken_penalty": 1, "cycle_read_offset": 1, "cycle_clear_offset": 3,
+                "load_edge": 2, "store_edge": 3, "ask_edge": 3}
+
+# The interrupt (3-stage core only). An instruction leaves FD in the cycle after edge
+# m - late, where m = model cycles before it and late = the cycles in m that happen only
+# after it left FD: the MMIO stall and the arbiter waits of the instruction right before
+# it (they happen in WB, when this one is already in EX) and its own arbiter waits. (A
+# divide right before it does hold it in FD, so that counts.) It is interrupted if, in
+# that cycle, the line is 1, mstatus.MIE and mie.MEIE are 1, and the instruction before
+# it (in EX) is not a CSR instruction.
+# Entering the handler costs TRAP_PENALTY cycle (the FD instruction becomes a bubble).
+# A CSR instruction reading mip is in EX in the cycle after edge m + 1.
+IRQ_EDGE = 0
+MIP_EDGE = 1
+TRAP_PENALTY = 1
+CAUSE_MEI = 0x8000_000B
+INS_MRET = 0x3020_0073
+CSR_MSTATUS, CSR_MIE, CSR_MTVEC, CSR_MEPC, CSR_MCAUSE, CSR_MIP = 0x300, 0x304, 0x305, 0x341, 0x342, 0x344
+MSTATUS_MIE, MSTATUS_MPIE, MIE_MEIE = 1 << 3, 1 << 7, 1 << 11
+
 
 class SimError(Exception):
     pass
@@ -145,12 +180,13 @@ class RunResult:
     taken: int = 0                 # taken branches + JAL + JALR (for the core's cycle count)
     mmio_reads: int = 0            # MMIO loads (each freezes the core for 1 cycle)
     divs: int = 0                  # DIV/DIVU/REM/REMU (each freezes the core for 33 cycles)
+    traps: int = 0                 # interrupts taken (3-stage core; each costs TRAP_PENALTY cycles)
     regs: list = field(default_factory=list)
 
 
 class ISS:
     def __init__(self, imem_words, dmem_words=(), imem_bytes=H.MEM_IMEM_BYTES, dmem_bytes=H.MEM_DMEM_BYTES,
-                 ema=False, mac=False, div_penalty=DIV_PENALTY):
+                 ema=False, mac=False, div_penalty=DIV_PENALTY, core3=False):
         if len(imem_words) * 4 > imem_bytes:
             raise SimError(f"program is {len(imem_words) * 4} bytes, I-BRAM holds {imem_bytes}")
         if len(dmem_words) * 4 > dmem_bytes:
@@ -179,6 +215,14 @@ class ISS:
         self.div_penalty = div_penalty # extra cycles per divide (33 for the radix-2 divider)
         self.avg = 0                   # ema.* state register (0 after reset)
         self.acc = 0                   # mac.* state register (0 after reset)
+        self.core3 = core3             # Step 28: core H's 3-stage core (timing, mret, the interrupt)
+        self.t = TIMING_CORE3 if core3 else TIMING_5STAGE
+        self.irq = None                # 3-stage core: the interrupt source, an object with
+                                       # line(e) -> True/False (the line just after edge e)
+        self.irq_dev = None            # tb_core's pretend interrupt device (irq_model.IrqDevice), if any
+        self.last_csr = False          # the instruction just before was a CSR instruction
+        self.prev_late = 0             # its MMIO stall + arbiter waits (see IRQ_EDGE)
+        self.extra_seen = 0            # extra_cycles when the last instruction finished
 
     def attach_market(self, feed_words):
         """model the feed unit + order book too (rtl/mmio/market_regs.v), with this feed.
@@ -235,7 +279,7 @@ class ISS:
         if addr == H.ADDR_UART + H.UART_STATUS_OFF:
             return 4                                   # bit2 TX idle: the model's TX is never full or busy
         if addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:
-            v = self.model_cycles() + CYCLE_READ_OFFSET - self.cycle_base
+            v = self.model_cycles() + self.t["cycle_read_offset"] - self.cycle_base
             self.cycle_hi = (v >> 32) & MASK32
             return v & MASK32
         if addr == H.ADDR_CYCLE + H.CYCLE_HI_OFF:
@@ -246,7 +290,9 @@ class ISS:
             return self.core_id
         if is_shared(addr):
             return self.shared[shared_index(addr)] if self.shared is not None else 0
-        s = self.model_cycles() + MARKET_LOAD_EDGE
+        s = self.model_cycles() + self.t["load_edge"]
+        if self.irq_dev is not None and self.irq_dev.owns(addr):
+            return self.irq_dev.read(s) & MASK32
         if mailbox_owns(addr):
             return self.mailbox.read(self.core_id, addr, s) & MASK32
         if self.market is not None:
@@ -266,18 +312,20 @@ class ISS:
         if addr == H.ADDR_UART + H.UART_TX_OFF:
             self.result.uart += chr(value & 0xFF)
         elif addr == H.ADDR_CYCLE + H.CYCLE_LO_OFF:          # any write restarts the counter
-            self.cycle_base = self.model_cycles() + CYCLE_CLEAR_OFFSET + self.store_delay()
+            self.cycle_base = self.model_cycles() + self.t["cycle_clear_offset"] + self.store_delay()
             self.restarts.append(self.cycle_base)
         elif is_shared(addr):
             if self.shared is not None:
                 self.shared[shared_index(addr)] = value
+        elif self.irq_dev is not None and self.irq_dev.owns(addr):
+            self.irq_dev.write(value, self.model_cycles() + self.t["store_edge"] + self.store_delay())
         elif mailbox_owns(addr):
-            t = self.model_cycles() + MARKET_STORE_EDGE + self.store_delay()
+            t = self.model_cycles() + self.t["store_edge"] + self.store_delay()
             self.mailbox.write(self.core_id, addr, value, t)
             if self.market is not None and self.mailbox.kill_at is not None:
                 self.market.kill_at = self.mailbox.kill_at
         elif self.market is not None and market_owns(addr):
-            t = self.model_cycles() + MARKET_STORE_EDGE + self.store_delay()
+            t = self.model_cycles() + self.t["store_edge"] + self.store_delay()
             self.market.write(addr, value, t, self.core_id)
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
             self.result.exit_code = value
@@ -286,8 +334,12 @@ class ISS:
     def model_cycles(self):
         """core cycles used by the instructions finished so far (timing model, no fill)"""
         r = self.result
-        return (r.steps + TAKEN_PENALTY * r.taken + MMIO_READ_PENALTY * r.mmio_reads + self.div_penalty * r.divs
-                + self.extra_cycles)
+        return (r.steps + self.t["taken_penalty"] * r.taken + MMIO_READ_PENALTY * r.mmio_reads
+                + self.div_penalty * r.divs + TRAP_PENALTY * r.traps + self.extra_cycles)
+
+    def core_cycles(self):
+        """cycles from reset release to the SYS_EXIT store (what tb_core's C8 checks)"""
+        return self.model_cycles() + self.t["pipe_fill"]
 
     def store_delay(self):
         """cycles a store at self.pc waits in MEM before it happens: the instruction behind
@@ -301,7 +353,32 @@ class ISS:
         if rd:
             self.x[rd] = v & MASK32
 
+    def fd_edge(self):
+        """3-stage core: the instruction at self.pc leaves FD in the cycle after this edge"""
+        return self.model_cycles() - self.prev_late - (self.extra_cycles - self.extra_seen)
+
+    def take_interrupt(self):
+        """3-stage core: is the instruction at self.pc interrupted? If so, enter the
+        handler (mepc, mcause, mstatus) and go on at mtvec. See IRQ_EDGE above."""
+        if not self.core3 or self.irq is None or self.last_csr:
+            return False
+        ms = self.csr.get(CSR_MSTATUS, 0)
+        if not (ms & MSTATUS_MIE and self.csr.get(CSR_MIE, 0) & MIE_MEIE):
+            return False
+        if not self.irq.line(self.fd_edge() + IRQ_EDGE):
+            return False
+        self.csr[CSR_MEPC] = self.pc
+        self.csr[CSR_MCAUSE] = CAUSE_MEI
+        ms = (ms & ~(MSTATUS_MIE | MSTATUS_MPIE)) | (MSTATUS_MPIE if ms & MSTATUS_MIE else 0)
+        self.csr[CSR_MSTATUS] = ms & MASK32
+        self.pc = self.csr.get(CSR_MTVEC, 0) & ~3 & MASK32
+        self.result.traps += 1
+        return True
+
     def step(self):
+        self.take_interrupt()
+        mmio_before = self.result.mmio_reads
+        waits = self.extra_cycles - self.extra_seen     # this instruction's own arbiter waits
         pc = self.pc
         if pc % 4 or not (0 <= pc < len(self.imem) * 4):
             raise SimError(f"bad pc 0x{pc:08X}")
@@ -402,7 +479,12 @@ class ISS:
         elif op == 0x0F:                                   # FENCE: nothing to do here
             pass
         elif op == 0x73:                                   # SYSTEM
-            if ins == 0x00000073:
+            if self.core3 and ins == INS_MRET:            # Step 28: back from the interrupt
+                next_pc = self.csr.get(CSR_MEPC, 0) & ~3 & MASK32
+                ms = self.csr.get(CSR_MSTATUS, 0)
+                ms = (ms & ~MSTATUS_MIE) | (MSTATUS_MIE if ms & MSTATUS_MPIE else 0) | MSTATUS_MPIE
+                self.csr[CSR_MSTATUS] = ms & MASK32
+            elif ins == 0x00000073:
                 self.result.reason = "ecall"
             elif ins == 0x00100073:
                 self.result.reason = "ebreak"
@@ -424,12 +506,18 @@ class ISS:
         else:
             raise SimError(f"illegal instruction 0x{ins:08X} at 0x{pc:08X}")
 
-        if op in (0x6F, 0x67) or (op == 0x63 and taken):
-            self.result.taken += 1                         # the core flushes 2 instructions here
+        if op in (0x6F, 0x67) or (op == 0x63 and taken) or (self.core3 and ins == INS_MRET):
+            self.result.taken += 1                         # the core flushes 2 instructions here (3-stage: 1)
+        self.last_csr = op == 0x73 and f3 in (1, 2, 3, 5, 6, 7)
+        self.prev_late = MMIO_READ_PENALTY * (self.result.mmio_reads - mmio_before) + waits
+        self.extra_seen = self.extra_cycles
         self.pc = next_pc
         self.instret += 1
 
     def _csr_read(self, csr):
+        if self.core3 and csr == CSR_MIP:  # mip: bit 11 = the interrupt line right now
+            line = self.irq is not None and self.irq.line(self.model_cycles() + MIP_EDGE)
+            return MIE_MEIE if line else 0
         if csr in (0xC00, 0xB00):          # cycle / mcycle (the model counts instructions)
             return self.instret & MASK32
         if csr in (0xC02, 0xB02):          # instret / minstret

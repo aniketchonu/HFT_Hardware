@@ -14,6 +14,9 @@ needed). What is tested:
   6. errors are raised for misaligned access and for data access to I-BRAM
   7. MMIO: UART TX collects text, STATUS says TX idle, SYS_EXIT stops with the exit code
   8. the compiled smoke program passes (skipped if no RISC-V compiler)
+  9. Phase 3 custom instructions (ema.*, mac.*), the divide cost option
+ 10. Step 28, core H's 3-stage core (core3=True): its timing model, mret, the CSRs,
+     the interrupt (when it is taken and when not)
 """
 import random
 import subprocess
@@ -31,6 +34,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # instruction encoders live in model/rv32_asm.py (shared with the core tests)
 from rv32_asm import R, I, S, B, U, J, EBREAK, li  # noqa: E402
 from rv32_asm import ema_upd, ema_rd, mac_clr, mac, mac_rd  # noqa: E402
+from rv32_asm import (csrrw, csrrs, csrrsi, csrrci, mret, CSR_MSTATUS, CSR_MIE,  # noqa: E402
+                      CSR_MTVEC, CSR_MEPC, CSR_MCAUSE, CSR_MIP)
+from irq_model import IrqDevice  # noqa: E402
 
 
 def run(prog, dmem=(), steps=1000):
@@ -350,6 +356,82 @@ def test_tricore_options():
         pass
     else:
         raise AssertionError("no options: custom op must be illegal")
+
+
+# ---------- 10. Step 28: core H's 3-stage core ----------
+def test_core3_timing_model():
+    """1 cycle per taken branch / jump, pipeline fill 2 (the 5-stage core: 2 and 3)"""
+    prog = [I(3, 0, 0, 1), B(8, 0, 0, 0), I(1, 0, 0, 2), J(8, 0), I(1, 0, 0, 3), I(1, 0, 0, 4), EBREAK]
+    five, three = ISS(prog), ISS(prog, core3=True)
+    five.run(100)
+    three.run(100)
+    check_eq((five.result.steps, five.result.taken), (three.result.steps, three.result.taken), "same instructions")
+    check_eq(five.core_cycles(), five.result.steps + 2 * 2 + 3, "5-stage: 2 per taken + 3")
+    check_eq(three.core_cycles(), three.result.steps + 1 * 2 + 2, "3-stage: 1 per taken + 2")
+    check_eq((three.t["load_edge"], three.t["store_edge"]), (five.t["load_edge"] - 1, five.t["store_edge"] - 1),
+             "memory access one stage earlier")
+
+
+def irq_iss(prog, edges, dmem=()):
+    iss = ISS(prog, dmem, core3=True)
+    iss.irq_dev = IrqDevice(edges)
+    iss.irq = iss.irq_dev
+    return iss
+
+
+def handler_prog(body, handler):
+    """mtvec = handler (after the body), MEIE + MIE on, latch enabled (x30 = 0xF000_0000)"""
+    pre = li(30, 0xF000_0000) + li(5, 0) + [csrrw(0, CSR_MTVEC, 5)] + li(5, 1 << 11) + [csrrs(0, CSR_MIE, 5)]
+    pre += [I(H.IRQ_ENABLE, 0, 0, 6), S(H.LANE_IRQ_OFF + 0x300, 6, 30, 2), csrrsi(0, CSR_MSTATUS, 8)]
+    p = pre + body + [EBREAK]
+    p[2:4] = li(5, 4 * len(p))                                    # the handler's address into mtvec
+    return p + handler
+
+
+def test_core3_interrupt_entry_and_mret():
+    handler = [csrrs(20, CSR_MEPC, 0), csrrs(21, CSR_MCAUSE, 0), csrrs(22, CSR_MSTATUS, 0),
+               I(3, 0, 0, 23), S(H.LANE_IRQ_OFF + 0x300, 23, 30, 2), mret()]
+    body = [I(1, 1, 0, 1)] * 10
+    prog = handler_prog(body, handler)
+    plain = irq_iss(prog, [])
+    plain.run(200)
+    check_eq(plain.result.traps, 0, "no jump: no interrupt")
+    iss = irq_iss(prog, [16])
+    iss.run(200)
+    check_eq(iss.result.traps, 1, "one interrupt")
+    check_eq(iss.x[1], 10, "the body still ran all 10 instructions")
+    check_eq(iss.x[21], 0x8000_000B, "mcause = machine external interrupt")
+    check(4 * 11 <= iss.x[20] < 4 * 21, "mepc points into the body")
+    check_eq(iss.x[22] & 0x88, 0x80, "in the handler: MIE 0, MPIE 1")
+    check_eq(iss.csr[CSR_MSTATUS] & 0x88, 0x88, "after mret: MIE 1 again, MPIE 1")
+    check_eq(iss.core_cycles(), plain.core_cycles() + 1 + len(handler) + 1,
+             "costs 1 (entry) + the handler + 1 (mret, like a jump)")
+
+
+def test_core3_no_interrupt_behind_csr_or_with_mie_off():
+    handler = [csrrs(20, CSR_MEPC, 0), I(3, 0, 0, 23), S(H.LANE_IRQ_OFF + 0x300, 23, 30, 2), mret()]
+    body = [csrrci(0, CSR_MSTATUS, 8), I(1, 0, 0, 1), I(2, 0, 0, 2), csrrs(7, CSR_MIP, 0),
+            csrrsi(0, CSR_MSTATUS, 8), I(3, 0, 0, 3), I(4, 0, 0, 4)]
+    prog = handler_prog(body, handler)
+    start = len(prog) - len(handler) - len(body) - 1
+    iss = irq_iss(prog, [14])
+    iss.run(200)
+    check_eq(iss.result.traps, 1, "taken once")
+    check_eq(iss.x[7], 1 << 11, "mip.MEIP = 1 while the line is high and MIE is off")
+    check_eq(iss.x[20], 4 * (start + 6), "not on the instruction right behind csrrsi: on the one after it")
+
+
+def test_core3_mret_only_on_core3():
+    try:
+        ISS([mret(), EBREAK]).run(10)
+    except SimError:
+        pass
+    else:
+        raise AssertionError("mret must be illegal on the 5-stage core")
+    iss = ISS([I(16, 0, 0, 1), csrrw(0, CSR_MEPC, 1), mret(), I(9, 0, 0, 2), I(7, 0, 0, 2), EBREAK], core3=True)
+    iss.run(10)
+    check_eq(iss.x[2], 7, "mret goes to mepc (skips the instruction at 12)")
+    check_eq(iss.result.taken, 1, "and costs like a taken jump")
 
 
 # ---------- 8. compiled program ----------

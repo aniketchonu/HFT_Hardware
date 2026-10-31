@@ -18,6 +18,10 @@
 //      written on an update's edge, the widest step, count stopping at 255, empty
 //      sides, clears)
 //   J3 the run covers what it should: many jumps, long cooling stretches, count at 255
+//   J4 (Step 28) `jumped`, the pulse that sets lane H's interrupt latch, is 1 in the
+//      cycle before exactly the edges that record a jump: not on a step of exactly T,
+//      not on the first price, not with an empty side, not on a clear's edge, but also
+//      when count is already stuck at 255
 //
 // Run:  python scripts/run_tests.py jump_unit
 // Pass: prints "TEST PASSED"
@@ -35,14 +39,15 @@ module tb_jump_unit;
     wire [15:0] t, step;
     wire [3:0]  n, cool;
     wire [7:0]  count;
-    wire        cooling;
+    wire        cooling, jumped;
 
     jump_unit dut (.clk(clk), .rst(rst), .clear(clear), .upd(upd), .bid(bid), .ask(ask),
                    .cfg_wr(cfg_wr), .cfg_t(cfg_t), .cfg_n(cfg_n),
-                   .t(t), .n(n), .step(step), .cool(cool), .count(count), .cooling(cooling));
+                   .t(t), .n(n), .step(step), .cool(cool), .count(count), .cooling(cooling),
+                   .jumped(jumped));
 
-    integer errors = 0, nn = 0, r, fd, n_cool = 0, n_jump = 0, n_max = 0, last_count = 0;
-    integer v_clear, v_cfg, v_ct, v_cn, v_upd, v_bid, v_ask, v_t, v_n, v_step, v_cool, v_count, v_cooling;
+    integer errors = 0, nn = 0, r, fd, n_cool = 0, n_jump = 0, n_max = 0, last_count = 0, n_pulse = 0, n_pulse255 = 0;
+    integer v_clear, v_cfg, v_ct, v_cn, v_upd, v_bid, v_ask, v_t, v_n, v_step, v_cool, v_count, v_cooling, v_jumped;
     reg [8*256-1:0] vec_dir, fname;
 
     task fail(input [8*64-1:0] msg);
@@ -69,10 +74,14 @@ module tb_jump_unit;
             fail("J1 wrong values after reset");
         // J2
         while (!$feof(fd)) begin
-            r = $fscanf(fd, "%h %h %h %h %h %h %h %h %h %h %h %h %h\n", v_clear, v_cfg, v_ct, v_cn, v_upd, v_bid, v_ask,
-                        v_t, v_n, v_step, v_cool, v_count, v_cooling);
-            if (r == 13) begin
+            r = $fscanf(fd, "%h %h %h %h %h %h %h %h %h %h %h %h %h %h\n", v_clear, v_cfg, v_ct, v_cn, v_upd, v_bid, v_ask,
+                        v_t, v_n, v_step, v_cool, v_count, v_cooling, v_jumped);
+            if (r == 14) begin
                 clear = v_clear; cfg_wr = v_cfg; cfg_t = v_ct; cfg_n = v_cn; upd = v_upd; bid = v_bid; ask = v_ask;
+                #1;                                       // J4: the pulse, before the edge
+                if (jumped !== v_jumped[0]) fail("J4 jumped pulse differs from the model");
+                if (v_jumped) n_pulse = n_pulse + 1;
+                if (v_jumped && last_count == 255) n_pulse255 = n_pulse255 + 1;
                 @(negedge clk);
                 nn = nn + 1;
                 if (t !== v_t[15:0] || n !== v_n[3:0] || step !== v_step[15:0] || cool !== v_cool[3:0] ||
@@ -86,11 +95,13 @@ module tb_jump_unit;
         end
         $fclose(fd);
         // J3
-        if (nn < 30000 || n_jump < 1000 || n_cool < 1000 || n_max < 10) begin
-            $display("  edges %0d, jumps %0d, cooling %0d, at 255 %0d", nn, n_jump, n_cool, n_max);
+        if (nn < 30000 || n_jump < 1000 || n_cool < 1000 || n_max < 10 || n_pulse < n_jump || n_pulse255 < 10) begin
+            $display("  edges %0d, jumps %0d, cooling %0d, at 255 %0d, pulses %0d (%0d at 255)", nn, n_jump, n_cool, n_max,
+                     n_pulse, n_pulse255);
             fail("J3 test data too thin");
         end
-        if (errors == 0) $display("ok   jump_unit: %0d edges equal to the Python model (%0d jumps, %0d edges cooling)", nn, n_jump, n_cool);
+        if (errors == 0) $display("ok   jump_unit: %0d edges equal to the Python model (%0d jumps, %0d edges cooling, %0d jumped pulses)",
+                                 nn, n_jump, n_cool, n_pulse);
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;
