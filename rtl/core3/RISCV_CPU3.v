@@ -1,360 +1,147 @@
-//////////////// Including Stages ////////////////////////////
-//`include "IF_ID.v"
-//`include "execute.v"
-//`include "wb.v"       Directory issues so doing this
- module pipe
-#(
-	parameter [31:0]         	RESET = 32'h0000_0000
-)
-(
-	input               	clk,
-	input               	reset,
-	input               	stall,
-	output          	exception,  
-	output [31:0] pc_out,
-
-	// interface of instruction Memory (IMEM and DMEM)
-	input               	inst_mem_is_valid,
-	input       	[31: 0] inst_mem_read_data,
-	input       	[31: 0] dmem_read_data_temp,
-	input               	dmem_write_valid,
-	input               	dmem_read_valid,
-	output          [31: 0] inst_mem_address,
-	
-	//These are added signals
-
-
-	output              dmem_read_ready,     
-    output      [31: 0] dmem_read_address,   
-    output              dmem_write_ready,    
-    output      [31: 0] dmem_write_address, 
-    output      [31: 0] dmem_write_data,    
-    output      [ 3: 0] dmem_write_byte 
-
-
+`timescale 1ns/1ps
+// ============================================================================
+// RISCV_CPU3.v - core H's 3-stage pipelined RV32IM core with one interrupt (Step 28)
+//
+// Built from our Lab 5B 3-stage design (pipeline.v + IF_ID.v + execute.v + wb.v):
+//
+//     FD (c3_fd.v)            EX (c3_ex.v)                  WB (c3_wb.v)
+//     fetch + decode   ->     registers, ALU, branch,  ->   memory / MMIO access,
+//     the interrupt is        mul / div (core3_md.v),       load formatting,
+//     taken here              CSR / mret (core3_csr.v)      register write
+//
+// Same ports as the 5-stage RISCV_CPU.v (so hft_soc.v and tb_core.v can use either),
+// plus irq (lane H's interrupt line). The rules the 5-stage core keeps are kept:
+//   - no caches, no branch prediction: every instruction's timing is fixed
+//   - the I-BRAM gets the NEXT PC one edge early (imem_raddr), so imem_rdata is the
+//     instruction at the current PC; the D-BRAM gets the load address from EX and
+//     answers in WB (while frozen it keeps the WB address)
+//   - one freeze holds everything: MMIO read stall, a divide in EX, ext_freeze
+//   - stores and MMIO writes never happen while frozen
+// The timing model (docs/PHASE3_SPEC.md, model/rv32im_iss.py with core3 = True):
+//   cycles = instructions + 1 x (taken branches + JAL + JALR + mret + interrupts taken)
+//            + 1 x MMIO loads + 33 x divides + 2 (from reset to the SYS_EXIT store in WB)
+// A taken branch costs 1 cycle here (2 in the 5-stage core): only the FD instruction
+// is on the wrong path.
+// ============================================================================
+module RISCV_CPU3 #(
+    parameter DIV_KIND = 0
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+    // ----- Instruction BRAM (synchronous read, 1 cycle) -----
+    output wire [31:0] imem_raddr,
+    input  wire [31:0] imem_rdata,
+    // ----- Data BRAM (synchronous read; write in WB) -----
+    output wire [31:0] dmem_raddr,
+    output wire [31:0] dmem_addr,
+    output wire [31:0] dmem_wdata,
+    output wire [3:0]  dmem_wstrb,
+    output wire        dmem_we,
+    output wire        dmem_re,
+    input  wire [31:0] dmem_rdata,
+    // ----- MMIO bus (same meaning as RISCV_CPU.v) -----
+    output wire        mmio_en,
+    output wire        mmio_wen,
+    output wire        mmio_ren,
+    output wire [31:0] mmio_addr,
+    output wire [31:0] mmio_wdata,
+    input  wire [31:0] mmio_rd_data,
+    output wire        mmio_rd_strobe,
+    output wire        mmio_req,
+    input  wire        ext_freeze,
+    output wire        freeze,
+    // ----- the interrupt (Step 28) -----
+    input  wire        irq
 );
-    
-	wire      	[31: 0] dmem_read_data;
-	wire        	[1:0]  dmem_read_offset;
-	wire              	inst_mem_is_ready;
-	wire              	dmem_read_valid_checker;
-    
-	//Instruction Fetch/Decode Stage
-    
-	reg       	[31: 0] immediate;
-	wire               	immediate_sel;
-	wire       	[ 4: 0] src1_select;
-	wire       	[ 4: 0] src2_select;
-	wire       	[ 4: 0] dest_reg_sel;
-	wire       	[ 2: 0] alu_operation;
-	wire               	arithsubtype;
-	wire               	mem_write;
-	wire               	mem_to_reg;
-	wire               	illegal_inst;
-	wire       	[31: 0] execute_immediate;
-	wire               	alu;
-	wire               	lui;
-	wire               	jal;
-	wire               	jalr;
-	wire               	branch;
-	reg               	stall_read;
-	wire      	[31: 0] instruction;
-	wire      	[31: 0] reg_rdata2 ;
-	wire      	[31: 0] reg_rdata1;
-	reg       	[31: 0] regs [31: 1];
+    // ---------------- freeze ----------------
+    wire mmio_stall, div_stall;
+    wire other_freeze = mmio_stall || ext_freeze;
+    assign freeze = other_freeze || div_stall;
 
-	// Very much added
+    // ---------------- PC ----------------
+    reg  [31:0] pc;                                  // address of the instruction in FD
+    wire        redirect, take_irq;
+    wire [31:0] target, trap_target;
+    wire [31:0] next_pc = freeze   ? pc          :
+                          redirect ? target      :   // taken branch / jump / mret (EX)
+                          take_irq ? trap_target :   // the interrupt (FD)
+                                     pc + 32'd4;
+    always @(posedge clk) begin
+        if (!rst_n) pc <= 32'h0;
+        else        pc <= next_pc;
+    end
+    assign imem_raddr = rst_n ? next_pc : 32'h0;
 
-	// PC
-	wire        	[31: 0] pc;
-	wire        	[31: 0] inst_fetch_pc;
-	reg        	[31: 0] fetch_pc ;  
+    // ---------------- FD ----------------
+    wire        ex_valid, ex_sub, ex_alu_r, ex_alu_i, ex_lui, ex_auipc, ex_jal, ex_jalr, ex_branch;
+    wire        ex_load, ex_store, ex_mul, ex_div, ex_csr, ex_mret, ex_reg_w;
+    wire [31:0] ex_pc, ex_imm;
+    wire [4:0]  ex_rs1, ex_rs2, ex_rd;
+    wire [2:0]  ex_funct3;
 
-	//Stalls
-    
-	wire 	wb_stall_first;
-	wire 	wb_stall_second;
-	wire	wb_stall;   	 
-        	 
-       	 
-	//Execute Stage
+    c3_fd u_fd (
+        .clk(clk), .rst_n(rst_n), .freeze(freeze), .flush(redirect), .trap(take_irq),
+        .fd_pc(pc), .instr(imem_rdata),
+        .ex_valid(ex_valid), .ex_pc(ex_pc), .ex_imm(ex_imm), .ex_rs1(ex_rs1), .ex_rs2(ex_rs2),
+        .ex_rd(ex_rd), .ex_funct3(ex_funct3), .ex_sub(ex_sub), .ex_alu_r(ex_alu_r), .ex_alu_i(ex_alu_i),
+        .ex_lui(ex_lui), .ex_auipc(ex_auipc), .ex_jal(ex_jal), .ex_jalr(ex_jalr), .ex_branch(ex_branch),
+        .ex_load(ex_load), .ex_store(ex_store), .ex_mul(ex_mul), .ex_div(ex_div), .ex_csr(ex_csr),
+        .ex_mret(ex_mret), .ex_reg_w(ex_reg_w));
 
-    
-	wire         	[31: 0] next_pc;
-	wire        	[31: 0] write_address;
-	wire                 	branch_taken;
-	wire                	branch_stall;
-	wire        	[31:0] alu_operand1;
-	wire        	[31:0] alu_operand2;
+    // ---------------- registers (read in EX, written in WB) ----------------
+    wire        wb_valid, wb_reg_w, wb_load, wb_store;
+    wire [4:0]  wb_rd;
+    wire [2:0]  wb_funct3;
+    wire [31:0] wb_result, wb_addr, wb_wdata, wb_data;
+    wire [3:0]  wb_wstrb;
+    wire [31:0] rs1_val, rs2_val;
 
-	// Write Back
-    
-	wire                	wb_alu_to_reg;
-	wire        	[31: 0] wb_result;
-	wire        	[ 2: 0] wb_alu_operation;
-	wire                	wb_mem_write;
-	wire                	wb_mem_to_reg;
-	wire        	[ 4: 0] wb_dest_reg_sel;
-	wire                	wb_branch;
-	wire                	wb_branch_nxt;
-	wire        	[31: 0] wb_write_address;
-	wire        	[ 1: 0] wb_read_address;
-	wire        	[ 3: 0] wb_write_byte;
-	wire        	[31: 0] wb_write_data;
-	wire        	[31: 0] wb_read_data;
-//	wire       	[31: 0] inst_mem_address;
+    core3_rf Register_File (
+        .clk(clk), .rst_n(rst_n), .wb_w(wb_reg_w), .we(wb_reg_w && !freeze),
+        .rd(wb_rd), .wdata(wb_data), .rs1(ex_rs1), .rs2(ex_rs2), .rdata1(rs1_val), .rdata2(rs2_val));
 
-//------------------------------------------------------//
-assign dmem_write_address       	= wb_write_address; 	// assigning where to write
-assign dmem_read_address        	= alu_operand1 + execute_immediate;  // Assigning address to read from the data memory
-assign dmem_read_offset             = dmem_read_address[1:0];
-assign dmem_read_ready          	= mem_to_reg;   // load instruction flag to read from memory
-assign dmem_write_ready         	= wb_mem_write; 	// flag to write into the memory
-assign dmem_write_data          	= wb_write_data;	// assigning data to write
-assign dmem_write_byte          	= wb_write_byte;	// flag for writing the data bytes
-assign dmem_read_data           	= dmem_read_data_temp;  	// data read from the memory
-assign dmem_read_valid_checker  	= 1'b1;
-// -----------------------------------------------------//
+    // ---------------- EX ----------------
+    wire [31:0] md_result, csr_rdata, mret_target, ex_addr;
 
-// instantiating Instruction fetch module -----------------------
-IF_ID IF_ID_stage (
-	.clk            	(clk),
-	.reset          	(reset),
-	.stall          	(stall),
-	.exception      	(exception),
+    core3_md #(.DIV_KIND(DIV_KIND)) u_md (
+        .clk(clk), .rst_n(rst_n), .is_mul(ex_valid && ex_mul), .is_div(ex_valid && ex_div),
+        .funct3(ex_funct3), .a(rs1_val), .b(rs2_val), .other_freeze(other_freeze),
+        .div_stall(div_stall), .result(md_result));
 
-	// Instruction memory interface
-	.inst_mem_is_valid  (inst_mem_is_valid),
-	.inst_mem_read_data (inst_mem_read_data),
+    core3_csr u_csr (
+        .clk(clk), .rst_n(rst_n), .freeze(freeze),
+        .csr_en(ex_valid && ex_csr), .csr_addr(ex_imm[11:0]), .funct3(ex_funct3),
+        .csr_src(ex_funct3[2] ? {27'b0, ex_rs1} : rs1_val), .csr_src_zero(ex_rs1 == 5'd0),
+        .csr_rdata(csr_rdata),
+        .mret(ex_valid && ex_mret), .mret_target(mret_target),
+        .irq(irq), .fd_ok(!redirect && !(ex_valid && ex_csr)), .fd_pc(pc),
+        .take_irq(take_irq), .trap_target(trap_target),
+        .retired(wb_reg_w && !freeze));
 
-	// Previously pipe.* signals (now explicit ports)
-	.stall_read_i   	(stall_read),
-	.inst_fetch_pc  	(inst_fetch_pc),
-	.instruction_i  	(inst_mem_read_data),
+    c3_ex u_ex (
+        .clk(clk), .rst_n(rst_n), .freeze(freeze),
+        .valid(ex_valid), .pc(ex_pc), .imm(ex_imm), .rd(ex_rd), .funct3(ex_funct3), .sub(ex_sub),
+        .alu_r(ex_alu_r), .alu_i(ex_alu_i), .lui(ex_lui), .auipc(ex_auipc), .jal(ex_jal), .jalr(ex_jalr),
+        .branch(ex_branch), .load(ex_load), .store(ex_store), .mul(ex_mul), .div(ex_div), .csr(ex_csr),
+        .mret(ex_mret), .reg_w(ex_reg_w),
+        .rs1_val(rs1_val), .rs2_val(rs2_val), .md_result(md_result), .csr_rdata(csr_rdata),
+        .mret_target(mret_target),
+        .redirect(redirect), .target(target), .addr(ex_addr),
+        .wb_valid(wb_valid), .wb_reg_w(wb_reg_w), .wb_rd(wb_rd), .wb_result(wb_result),
+        .wb_load(wb_load), .wb_store(wb_store), .wb_funct3(wb_funct3), .wb_addr(wb_addr),
+        .wb_wdata(wb_wdata), .wb_wstrb(wb_wstrb));
 
-	// WB-stage signals
-	.wb_stall       	(wb_stall),
-	.wb_alu_to_reg  	(wb_alu_to_reg),
-	.wb_mem_to_reg  	(wb_mem_to_reg),
-	.wb_dest_reg_sel	(wb_dest_reg_sel),
-	.wb_result      	(wb_result),
-	.wb_read_data   	(wb_read_data),
+    // the D-BRAM reads the load address while the load is in EX; frozen: keep WB's
+    assign dmem_raddr = freeze ? wb_addr : ex_addr;
 
-	// Instruction memory address offset
-	.inst_mem_offset	(inst_mem_address[1:0]),
-
-	// Output wires (write-only)
-	.execute_immediate_w (execute_immediate),
-	.immediate_sel_w	(immediate_sel),
-	.alu_w          	(alu),
-	.lui_w          	(lui),
-	.jal_w          	(jal),
-	.jalr_w         	(jalr),
-	.branch_w       	(branch),
-	.mem_write_w    	(mem_write),
-	.mem_to_reg_w   	(mem_to_reg),
-	.arithsubtype_w 	(arithsubtype),
-	.pc_w           	(pc),
-	.src1_select_w  	(src1_select),
-	.src2_select_w  	(src2_select),
-	.dest_reg_sel_w 	(dest_reg_sel),
-	.alu_operation_w	(alu_operation),
-	.illegal_inst_w 	(illegal_inst),
-	.instruction_o  	(instruction)
-);
-
-
-////////////////////////////////////////////////////////////
-// TODO: Register File Forwarding
-//
-// - If src register is x0 (5'd0) → return 0
-// - If WB stage writes same register (and not stalled) → forward:
-//    	wb_read_data (for LOAD)
-//    	wb_result	(for ALU)
-// - Else → read from register array (regs)
-////////////////////////////////////////////////////////////
-
-assign reg_rdata1 =
-	(src1_select == 5'd0) ? 32'd0://TODO Hopefullly
-	(!wb_stall && wb_alu_to_reg &&
- 	(wb_dest_reg_sel == src1_select))
-    	? (wb_mem_to_reg ? wb_read_data : wb_result)
-    	: regs[src1_select];
-
-assign reg_rdata2 =
-(src2_select == 5'd0) ? 32'd0:
-	(!wb_stall && wb_alu_to_reg &&
- 	(wb_dest_reg_sel == src2_select))
-    	? (wb_mem_to_reg ? wb_read_data : wb_result)
-    	: regs[src2_select];
-
-////////////////////////////////////////////////////////////
-// TODO: Register File Writeback            Done (Hopefully)
-//
-// On reset:
-//   - Clear registers x1-x31
-//
-// On valid WB cycle:
-//   - If wb_alu_to_reg asserted
-//   - AND no stall
-//   - Write either:
-//    	wb_read_data (LOAD)
-//    	wb_result	(ALU result)
-////////////////////////////////////////////////////////////
-
-integer i;
-always @(posedge clk or posedge reset) begin
-	if (reset) begin
-    	for (i = 1; i < 32; i = i + 1)
-        	regs[i] <= 32'd0;
-	end
-	else if (wb_alu_to_reg && !stall_read && !wb_stall && (wb_dest_reg_sel != 5'd0)) begin
-    	regs[wb_dest_reg_sel] <=
-        	wb_mem_to_reg ? wb_read_data : wb_result;
-	end
-end
-
-
-////////////////////////////////////////////////////////////
-// Stall register
-////////////////////////////////////////////////////////////
-
-always @(posedge clk or posedge reset) begin
-	if (reset)
-    	stall_read <= 1'b0;
-	else
-    	stall_read <= stall;
-end
-
-
-// instantiating execute module -----------------------------------
-execute execute (
-	// -----------------
-	// Clock / Reset
-	// -----------------
-	.clk          	(clk),
-	.reset        	(reset),
-
-	// -----------------
-	// FROM ID/EX                  
-	// -----------------
-	//TODO Hopefully
-	.reg_rdata1       (reg_rdata1),
-    .reg_rdata2       (reg_rdata2),
-    .execute_imm      (execute_immediate), 
-    .pc               (pc),
-    .fetch_pc         (fetch_pc),
-    .immediate_sel    (immediate_sel),
-    .mem_write        (mem_write),
-    .jal              (jal),
-    .jalr             (jalr),
-    .lui              (lui),
-    .alu              (alu),
-    .branch           (branch),
-    .arithsubtype     (arithsubtype),
-    .mem_to_reg       (mem_to_reg),
-    .stall_read       (stall_read),
-    .dest_reg_sel     (dest_reg_sel),
-    .alu_op           (alu_operation), 
-    .dmem_raddr       (dmem_read_offset),
-
-
-	// -----------------
-	// FROM WB
-	// -----------------
-	.wb_branch_i  	(wb_branch),
-	.wb_branch_nxt_i  (wb_branch_nxt),
-
-	// -----------------
-	// EX → PIPE
-	// -----------------
-	.alu_operand1 	(alu_operand1),
-	.alu_operand2 	(alu_operand2),
-	.write_address	(write_address),
-	.branch_stall 	(branch_stall),
-	.next_pc      	(next_pc),
-	.branch_taken 	(branch_taken),
-
-	// -----------------
-	// EX → WB
-	// -----------------
-	// ---- TODO: Connect EX → WB signals --- DONENEEE
-	.wb_result        (wb_result),
-    .wb_mem_write     (wb_mem_write),
-    .wb_alu_to_reg    (wb_alu_to_reg),
-    .wb_dest_reg_sel  (wb_dest_reg_sel),
-    .wb_branch        (wb_branch),
-    .wb_branch_nxt    (wb_branch_nxt),
-    .wb_mem_to_reg    (wb_mem_to_reg),
-    .wb_read_address  (wb_read_address),
-    .mem_alu_operation(wb_alu_operation)
-);
-
-
-
-////////////////////////////////////////////////////////////
-// PC Update Logic
-//
-// On reset:
-// - Set PC = RESET
-//
-// On each clock (if not stalled):
-// - If branch_stall = 1 → hold branch redirect and
-// move sequentially (PC = PC + 4).
-// - Else → update PC with next_pc
-// (this could be normal next or a jump/branch address).
-//
-// stall_read prevents any PC update.
-////////////////////////////////////////////////////////////
-
-always @(posedge clk or posedge reset) begin
-	if (reset)
-    	fetch_pc <= RESET;
-	else if (!stall_read)
-    	fetch_pc <= branch_stall
-                     	? fetch_pc + 4
-                     	: next_pc;
-end
-
-
-// instantiating Writeback module ----------------------------------
-wb wb_stage (
-   .clk(clk),
-   .reset(reset),
-
-   // -----------------
-   // TODO: Connect WB inputs ALL TODO DONE
-   // -----------------
-
-   .stall_read_i         (stall_read),
-   .fetch_pc_i           (fetch_pc),
-   .wb_branch_i          (wb_branch),
-   .wb_mem_to_reg_i      (wb_mem_to_reg),
-   .mem_write_i          (mem_write),
-   .write_address_i      (write_address),
-   .alu_operand2_i       (alu_operand2),
-   .alu_operation_i      (alu_operation),
-   .wb_alu_operation_i   (wb_alu_operation),
-   .wb_read_address_i    (wb_read_address),
-   .dmem_read_data_i     (dmem_read_data),
-   .dmem_write_valid_i   (dmem_write_valid),
-
-   // -----------------
-   // TODO: Connect WB outputs
-   // -----------------
-
-   .inst_mem_address_o   (inst_mem_address),
-   .inst_mem_is_ready_o  (inst_mem_is_ready),
-   .wb_stall_o           (wb_stall),
-   .wb_write_address_o   (wb_write_address),
-   .wb_write_data_o      (wb_write_data),
-   .wb_write_byte_o      (wb_write_byte),
-   .wb_read_data_o       (wb_read_data),
-   .inst_fetch_pc_o      (inst_fetch_pc),
-   .wb_stall_first_o     (wb_stall_first),
-   .wb_stall_second_o    (wb_stall_second)
-);
-
-assign pc_out = fetch_pc;
-
+    // ---------------- WB ----------------
+    c3_wb u_wb (
+        .clk(clk), .rst_n(rst_n), .freeze(freeze), .ext_freeze(ext_freeze), .div_stall(div_stall),
+        .wb_result(wb_result), .wb_load(wb_load), .wb_store(wb_store), .wb_funct3(wb_funct3),
+        .wb_addr(wb_addr), .wb_wdata(wb_wdata), .wb_wstrb(wb_wstrb),
+        .dmem_rdata(dmem_rdata), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_wstrb(dmem_wstrb),
+        .dmem_we(dmem_we), .dmem_re(dmem_re),
+        .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren), .mmio_addr(mmio_addr),
+        .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd_data), .mmio_rd_strobe(mmio_rd_strobe),
+        .mmio_req(mmio_req), .mmio_stall(mmio_stall), .wb_data(wb_data));
 endmodule
