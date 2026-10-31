@@ -123,6 +123,11 @@ The golden models have their own tests too, because a wrong model would make us 
 | `core_r4` | `tb/core/tb_core.v` + `SUITE=r4`, `HAS_MAC=1 DIV_KIND=1` | Core M with the radix-4 divider on the programs that divide (directed `div` and `cycle_read`, smoke, 10 random): results and the exact cycle count with 17 extra cycles per divide |
 | `core_custom_freeze` | `tb/core/tb_core.v` + `SUITE=custom_lm FREEZE=30` | All custom_l and custom_m programs again on a core with both units, with random pipeline freezes; results must not change (each custom instruction acts exactly once) |
 | `core_freeze` | `tb/core/tb_core.v` + `SUITE=all FREEZE=30` | all 53 directed + random programs (except `cycle_read`) again, with the pipeline frozen at random moments (30% of cycles start a 1-4 cycle freeze). The results must be identical |
+| `py_irq_model` | `model/tests/test_irq_model.py` | (Step 28) lane H's interrupt latch model by hand: reset, set / enable / clear, a jump on the clear's own edge wins, bit0 = 0 keeps pending, a load sees the edge before; inside the market model: a real jump sets it, `IRQ_T` = lane H's TIN, START keeps it, a jump on a book clear is lost |
+| `core3` | `tb/core/tb_core.v` + `SUITE=core3`, `CORE_KIND=1` | (Step 28) core H's 3-stage core `rtl/core3/RISCV_CPU3.v` against the ISS with `core3=True`: 25 programs (all 14 directed ones, 10 random, smoke): registers, D-BRAM, MMIO writes and the exact cycle count of its own timing model (1 cycle per taken branch, + 2) |
+| `core3_freeze` | `tb/core/tb_core.v` + `SUITE=core3_all FREEZE=30`, `CORE_KIND=1` | the same programs except `h3_cycle_read` with random pipeline freezes (30%); results must not change |
+| `core3_irq` | `tb/core/tb_core.v` + `SUITE=irq`, `CORE_KIND=1` | (Step 28) the interrupt: 8 programs with a handler, the testbench's pretend `IRQ` device raising the line on edges picked from the model (`irq_at.txt`): a taken branch, the wrong-path instruction behind it, a branch target, during a divide, during an MMIO stall, MIE = 0, MEIE = 0, MPIE cleared before `mret`, a jump on the handler's clear (taken again), a jump before a clear (wiped), next to CSR instructions; registers, memory (each interrupt's `mepc` and `mcause`), exact cycles |
+| `soc_h3` | `tb/top/tb_soc.v` + `SOCLIST=soc_h3`, `CORE_H_KIND=1` | (Step 28) the whole system with core H = the 3-stage core: `lane_demo3` (lane H's reaction to jumps, polling then the interrupt) on all three cores, every core's text = the three-core model byte for byte |
 
 ### How the core tests work
 
@@ -512,6 +517,39 @@ Mutation check (Step 26), each one fails at least one test:
 Since Step 26 `soc` also runs `p3_bench` on all three cores (plain C against the new instructions;
 every result and cycle count printed must match the three-core model, which now uses each core's
 options: `model/gen_core_vectors.py`, `CORE_OPTS`).
+
+Step 28 (core H's 3-stage core and the interrupt): `jump_unit` also checks the new
+`jumped` pulse on every edge (J4: a 14th column in `jump_vec.txt`; the other 13 columns
+did not change), `market_regs` checks the latch through the bus (M12), `py_iss` has a
+section for the 3-stage core's timing, `mret` and the interrupt.
+
+Mutation check (Step 28), each one fails at least one test:
+
+| Broken on purpose | Caught by |
+|---|---|
+| interrupt taken right behind a CSR instruction / on a redirect | core3_irq |
+| `mstatus.MIE` ignored | core3_irq |
+| `mie.MEIE` ignored | core3_irq (irq_bits, added for this one) |
+| `mepc` = the next instruction instead of the interrupted one | core3_irq |
+| `mret` sets MIE to 1 instead of MPIE | core3_irq (irq_bits, added for this one) |
+| CSR written while frozen | core3_freeze |
+| no forwarding from WB to rs1 | core3, core3_irq, core3_freeze |
+| the interrupt does not turn the FD instruction into a bubble | core3_irq |
+| the ID -> EX register takes a bubble while frozen | core3, core3_freeze |
+| D-BRAM read address not held during a freeze | core3, core3_freeze |
+| store written while frozen | core3, core3_irq, core3_freeze |
+| `mret` does not jump | core3_irq |
+| `bgeu` compares signed | core3, core3_freeze |
+| latch: disabling clears pending | market_regs |
+| latch: `IRQ_T` from core L's counter instead of core H's | market_regs |
+| latch: the clear wins over a jump on the same edge | market_regs |
+| latch: the line ignores enable | market_regs |
+| `jumped` still 1 on a clear's edge | jump_unit |
+
+Three changes made no difference, and can't: the interrupt put ahead of a redirect in
+the next-PC mux (it is never taken during a redirect anyway); `csrrs / csrrc` with
+`rs1 = x0` allowed to "write" (OR / AND-NOT with 0 leaves the value as it is); the
+latch write enable on every lane, not just lane H (only lane H's is used).
 
 ## Adding a test
 
