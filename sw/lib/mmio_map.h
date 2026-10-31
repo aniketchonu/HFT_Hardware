@@ -74,6 +74,10 @@
 #define LANE_H_DEPTH         0x4u
 #define BOOK_MAX_DEPTH       0x10u
 #define LANE_SIGNAL_OFF      0x3Cu
+#define LANE_IRQ_OFF         0x40u
+#define LANE_IRQT_OFF        0x44u
+#define IRQ_PENDING          0x1u
+#define IRQ_ENABLE           0x2u
 #define SYS_ID_VALUE         0x48465433u
 
 #endif /* MMIO_MAP_H */
