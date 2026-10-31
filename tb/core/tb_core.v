@@ -60,6 +60,7 @@ module tb_core;
     parameter HAS_EMA  = 0;
     parameter HAS_MAC  = 0;
     parameter DIV_KIND = 0;
+    parameter CORE_KIND = 0;            // Step 28: 1 = core H's 3-stage core (RISCV_CPU3)
     localparam T        = 10;
     localparam IWORDS   = 4096;            // 16 KB
     localparam DWORDS   = 4096;            // 16 KB
@@ -69,6 +70,8 @@ module tb_core;
     localparam A_CYCLE_HI    = 32'hF000_0044;
     localparam A_SYS_EXIT    = 32'hF000_00F0;
     localparam A_SYS_ID      = 32'hF000_00F4;
+    localparam A_IRQ         = 32'hF000_0340;  // lane H's IRQ register (Step 28, mmio_map.vh LANE_IRQ_OFF)
+    localparam MAXIRQ        = 64;
     localparam SYS_ID_VALUE  = 32'h4846_5433;
     localparam MAXLOG   = 4096;            // MMIO writes per program
 
@@ -87,16 +90,36 @@ module tb_core;
     wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, mmio_rd_strobe, freeze;
     reg  [31:0] mmio_rd;
     reg         ext_freeze = 0;
+    reg         irq;                    // the 3-stage core's interrupt line (the pretend IRQ device below)
 
-    RISCV_CPU #(.HAS_EMA(HAS_EMA), .HAS_MAC(HAS_MAC), .DIV_KIND(DIV_KIND)) dut (
-        .clk(clk), .rst_n(rst_n),
-        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
-        .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),
-        .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
-        .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
-        .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
-        .mmio_rd_strobe(mmio_rd_strobe),
-        .ext_freeze(ext_freeze), .freeze(freeze));
+    // CORE_KIND 0: the 5-stage core (rtl/core/RISCV_CPU.v); 1: core H's 3-stage core
+    // (rtl/core3/RISCV_CPU3.v, Step 28). Both have the same ports (the 3-stage core has
+    // irq too) and both call their register array Register_File.GPR, so every check
+    // below works for either. The program folders for the 3-stage core have their own
+    // exp_cycles.txt (its timing model, gen_core_vectors.py "core3" suites).
+    generate
+        if (CORE_KIND == 1) begin : cpu
+            RISCV_CPU3 #(.DIV_KIND(DIV_KIND)) dut (
+                .clk(clk), .rst_n(rst_n),
+                .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+                .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),
+                .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
+                .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
+                .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
+                .mmio_rd_strobe(mmio_rd_strobe),
+                .ext_freeze(ext_freeze), .freeze(freeze), .irq(irq));
+        end else begin : cpu
+            RISCV_CPU #(.HAS_EMA(HAS_EMA), .HAS_MAC(HAS_MAC), .DIV_KIND(DIV_KIND)) dut (
+                .clk(clk), .rst_n(rst_n),
+                .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+                .dmem_raddr(dmem_raddr), .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata),
+                .dmem_wstrb(dmem_wstrb), .dmem_we(dmem_we), .dmem_re(dmem_re), .dmem_rdata(dmem_rdata),
+                .mmio_en(mmio_en), .mmio_wen(mmio_wen), .mmio_ren(mmio_ren),
+                .mmio_addr(mmio_addr), .mmio_wdata(mmio_wdata), .mmio_rd_data(mmio_rd),
+                .mmio_rd_strobe(mmio_rd_strobe),
+                .ext_freeze(ext_freeze), .freeze(freeze));
+        end
+    endgenerate
 
     imem_bram #(.WORDS(IWORDS), .AW(12)) u_imem (.clk(clk), .raddr(imem_raddr), .rdata(imem_rdata));
     dmem_bram #(.WORDS(DWORDS), .AW(12)) u_dmem (.clk(clk), .raddr(dmem_raddr), .rdata(dmem_rdata),
@@ -111,9 +134,36 @@ module tb_core;
             A_SYS_ID:      mmio_rd = SYS_ID_VALUE;
             A_CYCLE:       mmio_rd = cycle_count[31:0];
             A_CYCLE_HI:    mmio_rd = cycle_hi;
+            A_IRQ:         mmio_rd = {30'b0, irq_enable, irq_pending};
             default:       mmio_rd = 32'h0;
         endcase
     end
+
+    // pretend interrupt device (Step 28; only the 3-stage core has an irq input). It is
+    // lane H's interrupt latch of market_regs.v (model/irq_model.py), but its "jumps"
+    // come at fixed clock edges listed in the program's irq_at.txt (one decimal edge
+    // number per line, counted from reset release like the model's edges). Programs
+    // without irq_at.txt get no jumps.
+    //   IRQ register (0xF000_0340): R bit0 pending, bit1 enable; W bit1 enable, bit0 = 1
+    //   clears pending; a jump on the same edge as a clear wins. irq = pending & enable.
+    reg         irq_pending, irq_enable;
+    integer     edge_n, irq_list [0:MAXIRQ-1], n_irq, irq_idx;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            irq_pending <= 1'b0; irq_enable <= 1'b0; edge_n <= 0; irq_idx <= 0;
+        end else begin
+            edge_n <= edge_n + 1;                          // this edge is number edge_n + 1
+            if (mmio_wen && mmio_addr == A_IRQ) begin
+                irq_enable <= mmio_wdata[1];
+                if (mmio_wdata[0]) irq_pending <= 1'b0;
+            end
+            if (irq_idx < n_irq && irq_list[irq_idx] == edge_n + 1) begin
+                irq_pending <= 1'b1;                       // after the write: the jump wins
+                irq_idx <= irq_idx + 1;
+            end
+        end
+    end
+    always @(*) irq = irq_pending && irq_enable;
 
     wire i_in   = (imem_raddr < IWORDS * 4);
     wire d_in   = (dmem_addr  >= DBASE) && (dmem_addr  < DBASE + DWORDS * 4);
@@ -205,6 +255,17 @@ module tb_core;
             $sformat(fname, "%0s/core/%0s/exp_dmem.hex", vec_dir, prog); $readmemh(fname, exp_dmem);
             for (i = 0; i < 32; i = i + 1) exp_regs[i] = 0;
             $sformat(fname, "%0s/core/%0s/exp_regs.hex", vec_dir, prog); $readmemh(fname, exp_regs);
+            // the pretend interrupt device's jump edges (Step 28), if the program has them
+            n_irq = 0;
+            $sformat(fname, "%0s/core/%0s/irq_at.txt", vec_dir, prog);
+            efd = $fopen(fname, "r");
+            if (efd != 0) begin
+                while (!$feof(efd) && n_irq < MAXIRQ) begin
+                    n = $fscanf(efd, "%d\n", e_addr);
+                    if (n == 1) begin irq_list[n_irq] = e_addr; n_irq = n_irq + 1; end
+                end
+                $fclose(efd);
+            end
 
             // C1 reset
             repeat (4) begin
@@ -250,8 +311,8 @@ module tb_core;
 
             // C5 registers
             for (i = 1; i < 32; i = i + 1)
-                if (dut.Register_File.GPR[i] !== exp_regs[i]) begin
-                    $display("  x%0d = %h, want %h", i, dut.Register_File.GPR[i], exp_regs[i]);
+                if (cpu.dut.Register_File.GPR[i] !== exp_regs[i]) begin
+                    $display("  x%0d = %h, want %h", i, cpu.dut.Register_File.GPR[i], exp_regs[i]);
                     fail("C5 register differs");
                 end
 
