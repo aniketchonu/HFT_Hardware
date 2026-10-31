@@ -4,7 +4,7 @@ Read this before starting any step. If code, chat or another doc disagrees with 
 this file wins until someone updates it on purpose. Update it at the end of every step, in
 the same commits as the code.
 
-Last updated: Step 27 done: Phase 3 cores L and M on the board. `p3_bench` and `lane_demo2` print exactly what the model says, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). 56 tests pass. Phases 0-2 (Steps 0-24) and the required part of Phase 3 (Steps 25-27) are complete and ran on the board. Step 28 (3-stage core H with interrupts, optional) is next.
+Last updated: Step 27 done: Phase 3 cores L and M on the board. `p3_bench` and `lane_demo2` print exactly what the model says, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). 56 tests pass. Phases 0-2 (Steps 0-24) and the required part of Phase 3 (Steps 25-27) are complete and ran on the board. Step 28 (3-stage core H with an interrupt, optional): done in simulation behind `CORE_H_KIND` (default 0 = the Step 27 system), 63 tests pass; Vivado build and board run still to do.
 
 ---
 
@@ -42,8 +42,8 @@ The class of each symbol is a 32 x 2-bit table written once at start-up: 00 L, 0
 | Order book depth | **16** levels per side | **8** | **4** (since Step 18) |
 | Special hardware | EMA unit: `avg += (mid - avg) >>> k`, 1 cycle | 16-entry history buffer + MAC unit (DSP48) + slope FSM (~16 cycles) | price-jump detector: \|mid - prev\| > T → IRQ + cooldown |
 | Risk | basic (position limit) | basic (position limit) | extended, 5 rules in 1 cycle: position, max order size, price band, rate limit (token bucket), kill switch |
-| Core | **5-stage** RV32IM (`HAS_EMA = 1`) | **5-stage** RV32IM (`HAS_MAC = 1`, `DIV_KIND = 1`) | **5-stage** RV32IM today; **3-stage** with interrupts planned (Step 28, based on our Lab 5B design) |
-| Custom instructions | `ema.upd rd, rs1, rs2`, `ema.rd rd` (custom-0 0x0B, funct3 000/001), done Step 26 | `mac.clr`, `mac rs1, rs2`, `mac.rd rd` (custom-1 0x2B, funct3 000/001/010), done Step 26 | planned: `mret` + CSRs mstatus.MIE, mie, mip, mtvec, mepc, mcause |
+| Core | **5-stage** RV32IM (`HAS_EMA = 1`) | **5-stage** RV32IM (`HAS_MAC = 1`, `DIV_KIND = 1`) | **5-stage** RV32IM by default; **3-stage** with one interrupt when `CORE_H_KIND = 1` (Step 28, from our Lab 5B design, `rtl/core3/`) |
+| Custom instructions | `ema.upd rd, rs1, rs2`, `ema.rd rd` (custom-0 0x0B, funct3 000/001), done Step 26 | `mac.clr`, `mac rs1, rs2`, `mac.rd rd` (custom-1 0x2B, funct3 000/001/010), done Step 26 | none; the 3-stage core has `mret` + CSRs mstatus (MIE, MPIE), mie, mip, mtvec, mscratch, mepc, mcause (Step 28) |
 | Divider | standard radix-2, 34 cycles in EX (kept: removing it would change C code and save little) | **radix-4, 18 cycles in EX** (measured) | standard radix-2, 34 cycles in EX |
 | Multiplier | MUL kept (1 cycle, DSP) | MUL kept | MUL kept |
 
@@ -54,7 +54,10 @@ section 8), so a core's normal loads and stores never wait for another core.
 
 Why core H is 3-stage: its code is short and branch-heavy; at the same 50 MHz a shorter pipeline loses
 fewer cycles per taken branch and per interrupt. Lanes L/M run mostly straight-line maths, where the
-branch saving is small. To be backed by measurements (cycle counts on both cores, fmax from synthesis).
+branch saving is small. Measured in simulation (Step 28): a taken branch costs 1 cycle instead of 2, a
+program ends 1 cycle sooner; in `lane_demo3` lane H reacts to a price jump 12 cycles after it with the
+interrupt, against 16-58 cycles (average 37) when it polls between blocks of work (3.08x). fmax: from
+the Step 28 Vivado build (to do).
 
 ## 4. Phase 0 steps (where we are)
 
@@ -112,7 +115,7 @@ Step numbers carry on from Phase 2. The exact rules for every new instruction: `
 | 25 | spec for `ema.*`, `mac.*` and the radix-4 divider (agreed by the team), ISS support (per-core options `ema`, `mac`, `div_penalty`), encoders, test programs | done: `docs/PHASE3_SPEC.md`, `model/rv32im_iss.py`, `model/rv32_asm.py`, `model/multi_iss.py` (per-core options), `test_iss.py` (25 cases), `gen_core_vectors.py` suites `custom_l` (15 programs), `custom_m` (14) |
 | 26 | the cores: `RISCV_CPU` parameters `HAS_EMA`, `HAS_MAC`, `DIV_KIND` (all 0 = the Phase 2 core); `hft_soc` builds L with EMA, M with MAC + radix-4, H plain; `p3_bench` | done (56 tests): `rtl/core/RISCV_CPU.v`, `rtl/core/Div_R4.v` (2 quotient bits per cycle, 18 cycles in EX, measured), tests `div_r4`, `core_custom_l`, `core_custom_m`, `core_r4`, `core_custom_freeze`; `sw/lib/custom.h`, `sw/programs/p3_bench`; 5 deliberate bugs, each caught |
 | 27 | Vivado build + board run (end of the required part of Phase 3) | done: 50 MHz met (WNS +0.172 ns, WHS +0.028 ns) for `p3_bench` and `lane_demo2`; both = model byte for byte, 2 runs each; reports in `docs/results/phase3/` |
-| 28 | core H: 3-stage pipeline (from our Lab 5B design) + interrupts from the jump detector | next (optional; the first stretch goal to drop) |
+| 28 | core H: 3-stage pipeline (from our Lab 5B design) + interrupts from the jump detector | done in simulation (63 tests): `rtl/core3/` (FD / EX / WB, forwarding from WB, 1 cycle per taken branch, CSRs + `mret`, interrupt taken in FD), `hft_soc` parameter `CORE_H_KIND` (0 = 5-stage, default), lane H's latch `IRQ` (+0x40) / `IRQ_T` (+0x44) set by `jump_unit`'s new `jumped`; ISS `core3=True` with its own timing, `model/irq_model.py`; tests `py_irq_model`, `core3`, `core3_freeze`, `core3_irq`, `soc_h3`; `sw/programs/lane_demo3`. Vivado build + board run to do |
 
 Measured in `p3_bench` (simulation = board, same numbers): EMA over 64 samples 574 cycles in C, 447 with
 `ema.upd`; 32 slopes of 16 prices 4,368 cycles in C, 3,880 with `mac`; 20 divides 806 cycles on cores L / H
@@ -124,6 +127,12 @@ on a core without the unit they stay NOPs; `mac` goes down the pipe as a MUL and
 accumulator in MEM, so no adder sits behind the multiplier (the core's slowest path); the custom result
 shares the divider's input of the EX result mux (no extra mux level on the multiplier path); core L keeps
 its divider (the old plan removed it; nothing needs that space).
+
+Step 28 decisions: the 3-stage core is a second core (`rtl/core3/`), not a mode of `RISCV_CPU`, chosen
+by `CORE_H_KIND`, so the default system is exactly the one that ran on the board; one interrupt only
+(machine external, direct mode, no nesting, no exceptions: `ecall` / `ebreak` are NOPs); it is taken in
+FD and never right behind a CSR instruction or during a redirect, so its timing is a fixed rule the model
+can follow; the latch lives in `market_regs` next to the detector, a jump on a clear's edge wins.
 
 Phase 2 decisions (asked at the start of Phase 2): the cores read the new hardware through lane registers
 (IND), custom instructions stay in Phase 3; core H has no interrupt in Phase 2, so the jump detector
