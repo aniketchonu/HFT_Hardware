@@ -93,6 +93,10 @@ module c3_ex (
     end
 
     // ---------------- ALU result (lab cases) ----------------
+    // The arithmetic shift has its own wire: inside "sub ? $signed(a) >>> n : a >> n"
+    // the unsigned other branch makes the whole expression unsigned, and >>> then
+    // shifts in zeros (found by tb_core directed/forwarding: srai gave 1, not -1).
+    wire signed [31:0] sra_result = $signed(alu_operand1) >>> alu_operand2[4:0];
     reg [31:0] alu_result;
     always @(*) begin
         case (funct3)
@@ -102,8 +106,7 @@ module c3_ex (
             F3_SLT : alu_result = {31'b0, ex_result_subs[32]};
             F3_SLTU: alu_result = {31'b0, ex_result_subu[32]};
             F3_XOR : alu_result = alu_operand1 ^ alu_operand2;
-            F3_SR  : alu_result = sub ? $signed(alu_operand1) >>> alu_operand2[4:0]
-                                 : alu_operand1 >> alu_operand2[4:0];
+            F3_SR  : alu_result = sub ? sra_result : alu_operand1 >> alu_operand2[4:0];
             F3_OR  : alu_result = alu_operand1 | alu_operand2;
             default: alu_result = alu_operand1 & alu_operand2;      // F3_AND
         endcase
