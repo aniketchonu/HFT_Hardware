@@ -137,6 +137,41 @@ def mac_rd(rd):
     return R(0, 0, 0, 2, rd, 0x2B)
 
 
+# ---------- Step 28: CSR instructions and mret (core H's 3-stage core) ----------
+CSR_MSTATUS, CSR_MIE, CSR_MTVEC, CSR_MSCRATCH = 0x300, 0x304, 0x305, 0x340
+CSR_MEPC, CSR_MCAUSE, CSR_MIP = 0x341, 0x342, 0x344
+MRET = 0x30200073
+
+
+def csrrw(rd, csr, rs1):
+    return I(csr, rs1, 1, rd, 0x73)
+
+
+def csrrs(rd, csr, rs1):
+    return I(csr, rs1, 2, rd, 0x73)
+
+
+def csrrc(rd, csr, rs1):
+    return I(csr, rs1, 3, rd, 0x73)
+
+
+def csrrwi(rd, csr, zimm):
+    return I(csr, zimm, 5, rd, 0x73)
+
+
+def csrrsi(rd, csr, zimm):
+    return I(csr, zimm, 6, rd, 0x73)
+
+
+def csrrci(rd, csr, zimm):
+    return I(csr, zimm, 7, rd, 0x73)
+
+
+def mret():
+    """return from the interrupt: MIE = MPIE, MPIE = 1, pc = mepc"""
+    return MRET
+
+
 def write_hex(path, words, n_words):
     """write a $readmemh file for a memory of n_words. Trailing zero words are left
     out to keep the files small; a final '@<last index> 00000000' line makes the
