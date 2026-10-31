@@ -7,6 +7,7 @@ price-jump detector and cool-down.
                                           of its stock (t, n: as before that edge)
     st = EMPTY                            after a clear (feed START, new stock)
     st.cool != 0                          cooling: lane H's decisions are ignored
+    is_jump(st, bid, ask, t)              (Step 28) this edge records a jump (interrupt latch)
 
 State (have, prev, step, cool, count). With x = bid + ask: the first price after a
 clear is only remembered; after that step = |x - prev| (at most 65535 shown), a step
@@ -36,6 +37,14 @@ def jump_step(st, bid, ask, t, n):
     if d > t:
         return State(True, x, min(d, 0xFFFF), n, min(st.count + 1, 255))
     return State(True, x, min(d, 0xFFFF), max(st.cool - 1, 0), st.count)
+
+
+def is_jump(st, bid, ask, t):
+    """(Step 28) does this edge record a jump? jump_unit.v's `jumped`: lane H's interrupt
+    latch (market_regs.v, irq_model.py) is set on that edge"""
+    if bid == 0 or ask == 0 or not st.have:
+        return False
+    return abs(bid + ask - st.prev) > t
 
 
 def ind_value(st):
