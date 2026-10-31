@@ -26,6 +26,9 @@
 //             FEED_INIT     the feed memory (market messages)
 //             CLKS_PER_BIT  UART speed (434 = 115200 baud at 50 MHz)
 //             IDLE_FLUSH    cycles before a line without '\n' is sent anyway
+//             CORE_H_KIND   (Step 28) 0: core H is the 5-stage core (as in Phase 2/3);
+//                           1: core H is the 3-stage core rtl/core3/RISCV_CPU3.v with the
+//                           interrupt from lane H's jump detector (market_regs.v irq_h)
 // Test: tb/top/tb_soc.v
 // ============================================================================
 `timescale 1ns/1ps
@@ -39,7 +42,8 @@ module hft_soc #(
     parameter DMEM_INIT_H  = "",
     parameter FEED_INIT    = "",
     parameter CLKS_PER_BIT = 434,
-    parameter IDLE_FLUSH   = 1024
+    parameter IDLE_FLUSH   = 1024,
+    parameter CORE_H_KIND  = 0
 ) (
     input  wire        clk,
     input  wire        rst_n,           // active low, synchronous to clk
@@ -63,7 +67,7 @@ module hft_soc #(
     wire [2:0]  tx_valid, tx_full, tx_idle;
     wire [23:0] tx_byte;
     wire [191:0] cycles;
-    wire        rx_got, kill;
+    wire        rx_got, kill, irq_h;
     wire [7:0]  rx_data;
 
     assign exited = dev_exited | ~core_on;
@@ -76,16 +80,30 @@ module hft_soc #(
             // Phase 3 (docs/PHASE3_SPEC.md): three different cores.
             //   core L (g = 0): ema.upd / ema.rd     core M (g = 1): mac.* + radix-4 divider
             //   core H (g = 2): the plain RV32IM core
-            RISCV_CPU #(.HAS_EMA(g == 0 ? 1 : 0), .HAS_MAC(g == 1 ? 1 : 0), .DIV_KIND(g == 1 ? 1 : 0)) cpu (
-                .clk(clk), .rst_n(core_rst_n),
-                .imem_raddr(imem_raddr[32*g +: 32]), .imem_rdata(imem_rdata[32*g +: 32]),
-                .dmem_raddr(dmem_raddr[32*g +: 32]), .dmem_addr(dmem_addr[32*g +: 32]),
-                .dmem_wdata(dmem_wdata[32*g +: 32]), .dmem_wstrb(dmem_wstrb[4*g +: 4]),
-                .dmem_we(dmem_we[g]), .dmem_re(dmem_re[g]), .dmem_rdata(dmem_rdata[32*g +: 32]),
-                .mmio_en(mmio_en[g]), .mmio_wen(mmio_wen[g]), .mmio_ren(mmio_ren[g]),
-                .mmio_addr(mmio_addr[32*g +: 32]), .mmio_wdata(mmio_wdata[32*g +: 32]),
-                .mmio_rd_data(mmio_rdata[32*g +: 32]), .mmio_rd_strobe(mmio_strobe[g]), .mmio_req(mmio_req[g]),
-                .ext_freeze(sh_wait[g] || ext_freeze), .freeze(freeze[g]));
+            //   Step 28: with CORE_H_KIND = 1, core H is the 3-stage core with the interrupt
+            if (g == 2 && CORE_H_KIND == 1) begin : k3
+                RISCV_CPU3 #(.DIV_KIND(0)) cpu (
+                    .clk(clk), .rst_n(core_rst_n),
+                    .imem_raddr(imem_raddr[32*g +: 32]), .imem_rdata(imem_rdata[32*g +: 32]),
+                    .dmem_raddr(dmem_raddr[32*g +: 32]), .dmem_addr(dmem_addr[32*g +: 32]),
+                    .dmem_wdata(dmem_wdata[32*g +: 32]), .dmem_wstrb(dmem_wstrb[4*g +: 4]),
+                    .dmem_we(dmem_we[g]), .dmem_re(dmem_re[g]), .dmem_rdata(dmem_rdata[32*g +: 32]),
+                    .mmio_en(mmio_en[g]), .mmio_wen(mmio_wen[g]), .mmio_ren(mmio_ren[g]),
+                    .mmio_addr(mmio_addr[32*g +: 32]), .mmio_wdata(mmio_wdata[32*g +: 32]),
+                    .mmio_rd_data(mmio_rdata[32*g +: 32]), .mmio_rd_strobe(mmio_strobe[g]), .mmio_req(mmio_req[g]),
+                    .ext_freeze(sh_wait[g] || ext_freeze), .freeze(freeze[g]), .irq(irq_h));
+            end else begin : k5
+                RISCV_CPU #(.HAS_EMA(g == 0 ? 1 : 0), .HAS_MAC(g == 1 ? 1 : 0), .DIV_KIND(g == 1 ? 1 : 0)) cpu (
+                    .clk(clk), .rst_n(core_rst_n),
+                    .imem_raddr(imem_raddr[32*g +: 32]), .imem_rdata(imem_rdata[32*g +: 32]),
+                    .dmem_raddr(dmem_raddr[32*g +: 32]), .dmem_addr(dmem_addr[32*g +: 32]),
+                    .dmem_wdata(dmem_wdata[32*g +: 32]), .dmem_wstrb(dmem_wstrb[4*g +: 4]),
+                    .dmem_we(dmem_we[g]), .dmem_re(dmem_re[g]), .dmem_rdata(dmem_rdata[32*g +: 32]),
+                    .mmio_en(mmio_en[g]), .mmio_wen(mmio_wen[g]), .mmio_ren(mmio_ren[g]),
+                    .mmio_addr(mmio_addr[32*g +: 32]), .mmio_wdata(mmio_wdata[32*g +: 32]),
+                    .mmio_rd_data(mmio_rdata[32*g +: 32]), .mmio_rd_strobe(mmio_strobe[g]), .mmio_req(mmio_req[g]),
+                    .ext_freeze(sh_wait[g] || ext_freeze), .freeze(freeze[g]));
+            end
 
             imem_bram #(.INIT_FILE(g == 0 ? IMEM_INIT_L : g == 1 ? IMEM_INIT_M : IMEM_INIT_H)) u_imem (
                 .clk(clk), .raddr(imem_raddr[32*g +: 32]), .rdata(imem_rdata[32*g +: 32]));
@@ -116,7 +134,8 @@ module hft_soc #(
         .clk(clk), .rst(!rst_n),
         .en(mmio_en), .wen(mmio_wen), .ren(mmio_ren), .rd_strobe(mmio_strobe),
         .addr(mmio_addr), .wdata(mmio_wdata), .rdata(mkt_rdata), .hit(mkt_hit),
-        .owner_done(exited), .kill(kill), .cycle(cycle_lo), .stamp_in(st_in), .stamp_out(st_out));
+        .owner_done(exited), .kill(kill), .cycle(cycle_lo), .stamp_in(st_in), .stamp_out(st_out),
+        .irq_h(irq_h));
 
     mailbox3 u_mbox (
         .clk(clk), .rst(!rst_n),
