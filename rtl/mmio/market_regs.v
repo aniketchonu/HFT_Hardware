@@ -45,6 +45,14 @@
 //                     risk checks; only an accepted one is stored and stamps TOUT. A
 //                     value that isn't a decision is ignored. (R) last accepted decision
 //                     Feed START: positions, rejects and tokens back to their start
+//     +40 IRQ    lane H only (Step 28): the interrupt latch to core H's 3-stage core.
+//                     (R) bit0 pending: a jump since the last clear, bit1 enable;
+//                     (W) bit1 enable, bit0 = 1 clears pending. irq_h = pending & enable.
+//                     A jump on the same edge as a clear wins. 0 / 0 after reset; a feed
+//                     START or a new stock doesn't touch it. Lanes L / M read 0 there.
+//     +44 IRQ_T  lane H only (R): core H's cycle counter when the last jump happened
+//                     (the TIN of that book change), so a program can measure how long
+//                     it took to react: cycles() - IRQ_T. 0 after reset.
 // Starting the feed (START bit0 = 1) empties all three books and clears their
 // STATUS bit0. The class table should be written before the feed starts.
 //
@@ -93,7 +101,8 @@ module market_regs #(
     input  wire        kill,            // mailbox KILL: SIGNAL writes ignored
     input  wire [95:0] cycle,           // each core's cycle counter [31:0]
     output wire [2:0]  stamp_in,        // lane i's book changed      -> core i's TIN
-    output wire [2:0]  stamp_out        // lane i's decision written  -> core i's TOUT
+    output wire [2:0]  stamp_out,       // lane i's decision written  -> core i's TOUT
+    output wire        irq_h            // (Step 28) lane H's interrupt line -> core H
 );
     localparam [31:0] FEED_BASE = `ADDR_FEED_CTRL;
     localparam [31:0] CLS_BASE  = `ADDR_CLASSIFIER;
@@ -101,7 +110,8 @@ module market_regs #(
                       O_DEPTH = `LANE_DEPTH_OFF, O_IND = `LANE_IND_OFF, O_LAST = `LANE_LAST_OFF,
                       O_LEVEL = `LANE_LEVEL_OFF, O_CNT = `LANE_CNT_OFF, O_CFG = `LANE_CFG_OFF,
                       O_TIN = `LANE_TIN_OFF, O_TOUT = `LANE_TOUT_OFF, O_SIGNAL = `LANE_SIGNAL_OFF,
-                      O_RISK = `LANE_RISK_OFF, O_RATE = `LANE_RATE_OFF, O_POS = `LANE_POS_OFF, O_REJ = `LANE_REJ_OFF;
+                      O_RISK = `LANE_RISK_OFF, O_RATE = `LANE_RATE_OFF, O_POS = `LANE_POS_OFF, O_REJ = `LANE_REJ_OFF,
+                      O_IRQ = `LANE_IRQ_OFF, O_IRQT = `LANE_IRQT_OFF;
     localparam [7:0]  O_START = `FEED_START_OFF, O_FSTATUS = `FEED_STATUS_OFF;
     localparam [7:0]  O_CLS_LO = `CLS_LO_OFF, O_CLS_HI = `CLS_HI_OFF, O_CLS_IGN = `CLS_IGN_OFF;
 
@@ -157,14 +167,16 @@ module market_regs #(
     wire [15:0] jmp_t, jmp_step;
     wire [3:0]  jmp_n, jmp_cool;
     wire [7:0]  jmp_count;
-    wire        jmp_cooling;
+    wire        jmp_cooling, jmp_jumped;
+    reg         irq_pending, irq_enable;    // lane H's interrupt latch (Step 28)
+    reg  [31:0] irq_t;                      // ... and when the last jump happened
 
     // ---------------- the three lane register blocks ----------------
     reg  [95:0] signal;                 // the last accepted decision of each lane (32 bits each)
     reg  [95:0] t_in, t_out;            // 32 bits per lane
     reg  [2:0]  changed;
     wire [2:0]  use_l;                  // lane i is driven by core L's bus (borrowed)
-    wire [2:0]  p_hit, cfg_wr, lvl_wr, sig_wr, status_read, ind_wr;
+    wire [2:0]  p_hit, cfg_wr, lvl_wr, sig_wr, status_read, ind_wr, irq_wr;
     wire [95:0] p_wdata, l_rdata;
     wire [23:0] p_off;
 
@@ -205,6 +217,7 @@ module market_regs #(
             assign sig_wr[g]      = acc;
             assign status_read[g] = p_hit[g] && p_ren && p_stb && (p_a[7:0] == O_STATUS);
             assign ind_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_IND);
+            assign irq_wr[g]      = p_hit[g] && p_wen && (p_a[7:0] == O_IRQ) && (g == 2);
             assign book_clear[g]  = feed_go || cfg_wr[g];
 
             reg [31:0] r;
@@ -228,6 +241,8 @@ module market_regs #(
                     O_RATE:   r = rk_rate;
                     O_POS:    r = {rk_rej, rk_pos};
                     O_REJ:    r = {26'b0, rk_reason};
+                    O_IRQ:    r = (g == 2) ? {30'b0, irq_enable, irq_pending} : 32'h0;
+                    O_IRQT:   r = (g == 2) ? irq_t : 32'h0;
                     default:  r = 32'h0;
                 endcase
             end
@@ -240,7 +255,27 @@ module market_regs #(
         .clk(clk), .rst(rst), .clear(book_clear[2]), .upd(updated[2]),
         .bid(bbp[47:32]), .ask(bap[47:32]),
         .cfg_wr(ind_wr[2]), .cfg_t(p_wdata[64 +: 16]), .cfg_n(p_wdata[80 +: 4]),
-        .t(jmp_t), .n(jmp_n), .step(jmp_step), .cool(jmp_cool), .count(jmp_count), .cooling(jmp_cooling));
+        .t(jmp_t), .n(jmp_n), .step(jmp_step), .cool(jmp_cool), .count(jmp_count), .cooling(jmp_cooling),
+        .jumped(jmp_jumped));
+
+    // ---------------- lane H's interrupt latch (Step 28) ----------------
+    // set by a jump, cleared by core H's handler (write bit0 = 1). The jump is assigned
+    // after the write, so a jump on the clear's own edge wins (it must not be lost).
+    always @(posedge clk) begin
+        if (rst) begin
+            irq_pending <= 1'b0; irq_enable <= 1'b0; irq_t <= 32'h0;
+        end else begin
+            if (irq_wr[2]) begin
+                irq_enable <= p_wdata[64 + 1];
+                if (p_wdata[64]) irq_pending <= 1'b0;
+            end
+            if (jmp_jumped) begin
+                irq_pending <= 1'b1;
+                irq_t       <= cycle[64 +: 32];          // same value as lane H's TIN on this edge
+            end
+        end
+    end
+    assign irq_h = irq_pending && irq_enable;
 
     integer l;
     always @(posedge clk) begin
