@@ -52,6 +52,11 @@
 //      reject isn't stored, is counted, gives its reason; lane L keeps only RISK [7:0]);
 //      lane H's size, band (price from BID / ASK) and rate (token bucket) rules, the
 //      price 0 = best price; RATE of lane M reads 0; START resets positions and rejects
+//   M12 (Step 28) lane H's interrupt latch (IRQ 0x40, IRQ_T 0x44): a jump sets pending
+//      even while disabled, the line (irq_h) is pending AND enable; writing bit0 = 1
+//      clears, bit0 = 0 keeps pending; after a whole run IRQ_T = core H's counter at
+//      the last jump; a jump on the clear's own edge wins; START and CFG don't touch
+//      it; lanes L / M have no latch; core M can't write it, core H can
 // M1-M6 drive core L's bus, with cores M and H "finished" (core L may use every lane).
 //
 // Run:  python scripts/run_tests.py market_regs
@@ -76,12 +81,14 @@ module tb_market_regs;
     wire [2:0]  hit_all, st_in, st_out;
     wire [31:0] rdata = rd_all[31:0];
     wire        hit = hit_all[0], stamp_in = st_in[0], stamp_out = st_out[0];
+    wire        irq_h;
 
     market_regs dut (.clk(clk), .rst(rst),
         .en({en12[2], en12[1], en}), .wen({wen12[2], wen12[1], wen}), .ren({ren12[2], ren12[1], ren}),
         .rd_strobe({stb12[2], stb12[1], rd_strobe}), .addr({addr2, addr1, addr}), .wdata({wdata2, wdata1, wdata}),
         .rdata(rd_all), .hit(hit_all), .owner_done(owner_done), .kill(kill),
-        .cycle({cycle + 32'h2000_0000, cycle + 32'h1000_0000, cycle}), .stamp_in(st_in), .stamp_out(st_out));
+        .cycle({cycle + 32'h2000_0000, cycle + 32'h1000_0000, cycle}), .stamp_in(st_in), .stamp_out(st_out),
+        .irq_h(irq_h));
 
     always @(posedge clk) cycle <= cycle + 1;
 
@@ -129,6 +136,24 @@ module tb_market_regs;
         for (s = 0; s < 3; s = s + 1)
             if (upd[s]) begin n_chg[s] = n_chg[s] + 1; last_chg[s] = cycle + 32'h1000_0000 * s; end
     end
+
+    // lane H's jumps (Step 28): how many, and core H's counter at the last one
+    integer n_jmp_h = 0;
+    reg [31:0] last_jmp_h = 0;
+    always @(posedge clk)
+        if (dut.jmp_jumped) begin n_jmp_h = n_jmp_h + 1; last_jmp_h = cycle + 32'h2000_0000; end
+
+    // a jump forced on the next rising edge (Step 28), optionally with a store in that cycle
+    task jump_now(input do_wr, input [31:0] a, input [31:0] d);
+        begin
+            @(negedge clk);
+            force dut.jmp_jumped = 1'b1;
+            if (do_wr) begin en = 1; wen = 1; addr = a; wdata = d; end
+            @(negedge clk);
+            release dut.jmp_jumped;
+            en = 0; wen = 0;
+        end
+    endtask
 
     // one clock edge with lane `lane`'s book `updated` high (as if a message of its
     // stock was applied): force it for the edge, then let it go right after
@@ -523,8 +548,51 @@ module tb_market_regs;
         rd(LANE(2) + 32'h38, v); if (v !== 0) fail("M11 START did not reset lane H's position");
         rd(LANE(2) + 32'h30, v); if (v !== {16'd5, 8'd3, 8'd0}) fail("M11 START changed the limits");
 
+        // ---- M12: lane H's interrupt latch (Step 28) ----
+        owner_done = 3'b110;
+        rd(LANE(2) + 32'h40, v);
+        if (v !== 32'h1 || irq_h !== 1'b0) fail("M12 earlier jumps: want pending, disabled, line low");
+        wr(LANE(2) + 32'h40, 32'h3);                            // enable + clear
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h2 || irq_h !== 1'b0) fail("M12 clear + enable");
+        n_jmp_h = 0;
+        wr(FEED + 4, 1024); wr(FEED + 0, 1);                    // a whole run, T 40
+        v = 0;
+        while (!v[1]) rd(FEED + 8, v);
+        if (n_jmp_h == 0) fail("M12 no jumps in the run");
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h3 || irq_h !== 1'b1) fail("M12 a jump didn't raise the line");
+        rd(LANE(2) + 32'h44, v); if (v !== last_jmp_h) fail("M12 IRQ_T is not core H's counter at the last jump");
+        wr(LANE(2) + 32'h40, 32'h2);                            // bit0 = 0: pending stays
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h3) fail("M12 a write with bit0 = 0 cleared pending");
+        wr(LANE(2) + 32'h40, 32'h0);                            // disable: line low, pending kept
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h1 || irq_h !== 1'b0) fail("M12 disable");
+        wr(LANE(2) + 32'h40, 32'h3);
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h2 || irq_h !== 1'b0) fail("M12 clear");
+        w = cycle;
+        jump_now(1'b1, LANE(2) + 32'h40, 32'h3);                // a jump on the clear's own edge
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h3 || irq_h !== 1'b1) fail("M12 the jump on the clear's edge was lost");
+        rd(LANE(2) + 32'h44, v); if (v !== w + 32'h2000_0001) fail("M12 IRQ_T of the forced jump");
+        wr(FEED + 4, 0); wr(FEED + 0, 1);                       // START and CFG keep it
+        wr(LANE(2) + 32'h20, 9);
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h3) fail("M12 START / CFG touched the latch");
+        wr(LANE(0) + 32'h40, 32'h3); wr(LANE(1) + 32'h40, 32'h3);    // other lanes: nothing there
+        rd(LANE(0) + 32'h40, v); if (v !== 0) fail("M12 lane L has an IRQ register");
+        rd(LANE(1) + 32'h44, v); if (v !== 0) fail("M12 lane M has an IRQ_T register");
+        rd(LANE(2) + 32'h40, v); if (v !== 32'h3) fail("M12 another lane's write reached lane H's latch");
+        owner_done = 3'b000;                                    // cores M and H run
+        @(negedge clk); en12[1] = 1; wen12[1] = 1; addr1 = LANE(2) + 32'h40; wdata1 = 32'h1;
+        @(negedge clk); en12 = 0; wen12 = 0;
+        @(negedge clk); en12[2] = 1; ren12[2] = 1; addr2 = LANE(2) + 32'h40;
+        #1 if (rd_all[95:64] !== 32'h3) fail("M12 core M could write lane H's latch");
+        @(negedge clk); en12 = 0; ren12 = 0;
+        @(negedge clk); en12[2] = 1; wen12[2] = 1; addr2 = LANE(2) + 32'h40; wdata2 = 32'h3;
+        @(negedge clk); en12 = 0; wen12 = 0;
+        @(negedge clk); en12[2] = 1; ren12[2] = 1; addr2 = LANE(2) + 32'h40;
+        #1 if (rd_all[95:64] !== 32'h2 || irq_h !== 1'b0) fail("M12 core H's clear");
+        @(negedge clk); en12 = 0; ren12 = 0;
+        owner_done = 3'b110;
+
         $display("%0d errors", errors);
-        if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table, ownership, KILL, EMA");
+        if (errors == 0) $display("ok   market_regs: decode, 3 lanes (CFG, LEVEL, SIGNAL, TOUT), whole run vs Python, STATUS bit0, START / CFG, class table, ownership, KILL, EMA, jump interrupt latch");
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;
