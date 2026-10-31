@@ -116,6 +116,14 @@
 `define BOOK_MAX_DEPTH     16      // the deepest lane; LEVEL reads 0 past a lane's depth
 `define LANE_SIGNAL_OFF    8'h3C   // W: decision [1:0] 1 buy 2 sell, [7:2] 0, [15:8] qty (0 = 1), [31:16] price
                                    //    (0 = best); through the risk checks, stamps TOUT; R: last accepted
+`define LANE_IRQ_OFF       8'h40   // lane H only (Step 28): the interrupt latch to core H's 3-stage core.
+                                   //    R: bit0 pending (a jump since the last clear), bit1 enable;
+                                   //    W: bit1 enable, bit0 = 1 clears pending. Line = pending & enable.
+                                   //    0 / 0 after reset (lanes L / M: reads 0)
+`define LANE_IRQT_OFF      8'h44   // lane H only (Step 28): R core H's cycle counter [31:0] on the
+                                   //    last jump (its book change's TIN): reaction = now - IRQ_T
+`define IRQ_PENDING        32'h1
+`define IRQ_ENABLE         32'h2
 
 `define SYS_ID_VALUE       32'h4846_5433
 

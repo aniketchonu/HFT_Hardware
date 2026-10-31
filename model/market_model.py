@@ -47,6 +47,11 @@ system nothing holds a lane, so the queues never fill and this is exact:
       book, KILL and lane H's cool-down as they are after edge W - 1 and the lane's limits
       and tokens before edge W; only an accepted decision is stored and stamps TOUT.
       START on edge W resets positions, rejects and tokens on W
+    lane H's interrupt latch (Step 28, irq_model.py): set on the edge the jump detector
+      records a jump (the same edge as its new state); IRQ written on edge W: enable /
+      clear from W on (a jump on W still wins); not touched by START or CFG; a jump on
+      the edge lane H's book is cleared is lost (like the detector's update); IRQ_T =
+      lane H's TIN of that book change, from the same edge
 Lane i's TIN / TOUT use core i's cycle counter (bases[i]) and are also core i's
 counter TIN / TOUT registers (0xF000_0048 / 4C).
 Three cores (Step 15): core L may use the feed, the class table, lane L, and lane M / H
@@ -64,6 +69,7 @@ from book_model import Book                                # noqa: E402
 from feed_model import FEED_DEPTH, parse                   # noqa: E402
 from ema_model import K_RESET, ema_step, ind_value       # noqa: E402
 import mom_model                                          # noqa: E402
+from irq_model import IrqLatch                            # noqa: E402
 import jump_model                                         # noqa: E402
 from risk_model import Risk                               # noqa: E402
 
@@ -121,6 +127,8 @@ class Market:
         self.jump_events = [(-1, jump_model.EMPTY)]   # lane H's detector: (edge, state) from that edge on
         self.jump_cfg = [(-1, jump_model.T_RESET, jump_model.N_RESET)]   # (edge, T, N) from that edge on
         self.risk = [Risk(False), Risk(False), Risk(True)]                 # lane H has all five rules
+        self.irq = IrqLatch()                # lane H's interrupt latch (Step 28)
+        self.irq_t = [(-1, 0)]               # (edge, IRQ_T) from that edge on
 
     # ---- helpers ----
     def k_at(self, e):
@@ -204,6 +212,9 @@ class Market:
                 if lane == 2:
                     bp, _, ap, _ = self.books[2].best()
                     _, t, n = self.jump_cfg_at(e)
+                    if jump_model.is_jump(self.jump_events[-1][1], bp, ap, t):
+                        self.irq.set_on(e + 1)                   # the interrupt latch, same edge
+                        self.irq_t.append((e + 1, e - self.bases[2](e)))   # = lane H's TIN
                     st = jump_model.jump_step(self.jump_events[-1][1], bp, ap, t, n)
                     self.jump_events.append((e + 1, st))
         if self.applied_to is None or upto > self.applied_to:
@@ -222,6 +233,8 @@ class Market:
             self.mom_clears.add(t)
         if lane == 2:                       # lane H's detector too (T and N stay)
             self.jump_events = [ev for ev in self.jump_events if ev[0] < t] + [(t, jump_model.EMPTY)]
+            self.irq.sets = [e for e in self.irq.sets if e < t]   # a jump on t is lost too
+            self.irq_t = [ev for ev in self.irq_t if ev[0] < t]
 
     def _changed_at(self, lane, s):
         """STATUS bit0 of a lane as a load sampling at edge s sees it"""
@@ -308,6 +321,8 @@ class Market:
             self.risk[lane].cycle(t, risk_wr=True, cfg=value & 0xFFFFFFFF)
         elif off == H.LANE_RATE_OFF:
             self.risk[lane].cycle(t, rate_wr=True, cfg=value & 0xFFFFFFFF)
+        elif off == H.LANE_IRQ_OFF and lane == 2:
+            self.irq.write(value & 0xFFFFFFFF, t)
 
     def _restart_books(self, t):
         for lane in range(3):
@@ -395,7 +410,16 @@ class Market:
             return r.pos_reg()
         if off == H.LANE_REJ_OFF:
             return r.reason
+        if off == H.LANE_IRQ_OFF and lane == 2:
+            return self.irq.read(s)
+        if off == H.LANE_IRQT_OFF and lane == 2:
+            return [v for e, v in self.irq_t if e <= s - 1][-1] & 0xFFFFFFFF
         return 0
+
+    def irq_line(self, e):
+        """(Step 28) lane H's interrupt line just after edge e (core H's 3-stage core)"""
+        self._advance(e)
+        return self.irq.line(e)
 
     def t_in(self, lane, s):
         """lane's TIN (= its core's counter TIN) as a load sampling at edge s sees it"""

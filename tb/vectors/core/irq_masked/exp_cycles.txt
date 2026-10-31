@@ -1,0 +1,3 @@
+41
+0
+# 37 instructions + 1 x 1 taken branches/jumps + 1 x 0 MMIO reads + 33 x 0 divides + 1 x 1 interrupts + 2 pipeline fill

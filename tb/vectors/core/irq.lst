@@ -1,0 +1,8 @@
+irq_basic 276
+irq_branch 386
+irq_div 526
+irq_mmio 332
+irq_masked 282
+irq_back2back 310
+irq_csr 302
+irq_bits 334

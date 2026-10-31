@@ -184,6 +184,14 @@ any program takes is a simple formula of what it executes:
 
 The tests check this formula to the cycle on every test program.
 
+Core H can instead be a 3-stage pipeline (Step 28, `CORE_H_KIND = 1` in `hft_soc.v`,
+`rtl/core3/`): fetch + decode, execute, memory + write-back. A taken branch then costs 1
+cycle instead of 2, and lane H's jump detector can interrupt it, so core H doesn't have to
+keep checking for jumps. Its formula:
+
+    cycles = instructions + 1 x (taken branches, jumps, mret, interrupts) + 1 x (I/O reads)
+             + 33 x (divides) + 2
+
 ## The plan, in phases
 
 Each phase ends with something that works. If we run out of time, we show the last
@@ -198,7 +206,8 @@ finished phase.
 | 4. Measure and demo | performance counters, per-lane latency, live feed over the UART if time allows, final test run | numbers and a live demo |
 
 If time gets short we drop, in this order: the live UART feed, the radix-4 divider,
-interrupts (core H then polls instead).
+interrupts (core H then polls instead). The interrupt was built (Step 28) but stays behind a
+switch, so the default system is the one that ran on the board in Step 27.
 
 Phase 0 is Steps 0-11, Phase 1 Steps 12-17, Phase 2 Steps 18-24 and Phase 3 Steps 25-28.
 The README shows which ones are done. The exact rules for the Phase 3 instructions and divider
