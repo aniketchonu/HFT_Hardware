@@ -168,6 +168,30 @@ HAL_INLINE void     jump_set(uint32_t t, uint32_t n) {
     mmio_write(ADDR_LANE_H + LANE_IND_OFF, ((n & 15u) << 16) | (t & 0xFFFFu));
 }
 
+/* ---- core H's interrupt (Step 28; the 3-stage core, hft_soc CORE_H_KIND = 1) ----
+ * Lane H's interrupt latch (market_regs.v): a jump sets "pending"; the line to core H
+ * is pending AND enable. IRQ_T is core H's cycle counter on the last jump, so
+ * cycles() - irq_time() is how long the reaction took. The core takes the interrupt
+ * when mstatus.MIE and mie.MEIE are on: it jumps to the handler set with
+ * irq_handler_set(); a handler is a function with __attribute__((interrupt("machine")))
+ * (GCC saves the registers it uses and returns with mret). The handler must call
+ * irq_ack(), or the same jump interrupts again right after it returns. */
+HAL_INLINE void     irq_latch(uint32_t enable) {        /* clear pending; line on (1) / off (0) */
+    mmio_write(ADDR_LANE_H + LANE_IRQ_OFF, (enable ? IRQ_ENABLE : 0u) | IRQ_PENDING);
+}
+HAL_INLINE void     irq_ack(void)       { mmio_write(ADDR_LANE_H + LANE_IRQ_OFF, IRQ_ENABLE | IRQ_PENDING); }
+HAL_INLINE uint32_t irq_status(void)    { return mmio_read(ADDR_LANE_H + LANE_IRQ_OFF); }
+HAL_INLINE uint32_t irq_time(void)      { return mmio_read(ADDR_LANE_H + LANE_IRQT_OFF); }
+HAL_INLINE void     irq_handler_set(void (*handler)(void)) {
+    __asm__ __volatile__("csrw mtvec, %0" : : "r"(handler));
+}
+HAL_INLINE void     irq_core_on(void) {                 /* mie.MEIE, then mstatus.MIE */
+    uint32_t meie = 1u << 11;
+    __asm__ __volatile__("csrs mie, %0" : : "r"(meie));
+    __asm__ __volatile__("csrsi mstatus, 8" : : : "memory");
+}
+HAL_INLINE void     irq_core_off(void)  { __asm__ __volatile__("csrci mstatus, 8" : : : "memory"); }
+
 /* ---- orders and risk checks (Step 22) ----
  * A decision can carry a quantity and a price: lane_order(lane, LANE_SIGNAL_BUY, 10, 0)
  * buys 10 at the best ask (price 0 = the best price). lane_signal(lane, 1 / 2) is still
