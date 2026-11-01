@@ -90,6 +90,8 @@ module tb_core;
     wire        dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, mmio_rd_strobe, freeze;
     reg  [31:0] mmio_rd;
     reg         ext_freeze = 0;
+    reg        exited  = 0;
+    reg         irq_pending, irq_enable;
     reg         irq;                    // the 3-stage core's interrupt line (the pretend IRQ device below)
 
     // CORE_KIND 0: the 5-stage core (rtl/core/RISCV_CPU.v); 1: core H's 3-stage core
@@ -146,7 +148,6 @@ module tb_core;
     // without irq_at.txt get no jumps.
     //   IRQ register (0xF000_0340): R bit0 pending, bit1 enable; W bit1 enable, bit0 = 1
     //   clears pending; a jump on the same edge as a clear wins. irq = pending & enable.
-    reg         irq_pending, irq_enable;
     integer     edge_n, irq_list [0:MAXIRQ-1], n_irq, irq_idx;
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -193,7 +194,6 @@ module tb_core;
     end
 
     // ---------------- bus activity ----------------
-    reg        exited  = 0;
     integer    n_log = 0, n_strobe = 0;
     reg [31:0] log_addr [0:MAXLOG-1];
     reg [31:0] log_data [0:MAXLOG-1];

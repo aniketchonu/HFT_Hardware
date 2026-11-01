@@ -16,8 +16,9 @@
 //      else); at most 64 text bytes per piece
 //   U3 a "+" piece comes exactly after a piece of the same core that ended with the
 //      merger's "\r\n", and only then
-//   U4 all three busy at once: the cores take turns (no core gets two pieces in a row
-//      while the other two are waiting)
+//   U4 the cores take turns: each time the merger picks, it picks the first waiting core
+//      after the last one served (no core gets two pieces in a row while another is
+//      waiting); the all-three-busy phase must give at least 20 picks with a choice
 //   U5 text without '\n' comes out after IDLE_FLUSH quiet cycles
 //   U6 tx_idle: high for a core only when everything it wrote has left the pin
 //   U7 RX: a byte on the RX pin comes out on rx_got / rx_data
@@ -81,8 +82,7 @@ module tb_uart_merger;
                 pstate = 1;
                 pieces = pieces + 1;
                 if (plane == last_lane) run_same = run_same + 1; else run_same = 0;
-                if (saturated && run_same > 0) fail("U4 a core got two pieces in a row while the others waited");
-                last_lane = plane;
+                last_lane = plane;          // (U4 itself is checked where the merger picks, below)
             end
             1: begin
                 if (heard == "+") plus = 1; else if (heard == ":") plus = 0; else fail("U2 bad separator");
@@ -106,6 +106,35 @@ module tb_uart_merger;
         endcase
     end
 
+    // ---- U4: taking turns, checked at the moment the merger picks the next lane ----
+    // A core "waits" when its buffer holds a piece that may go out: a whole line, a full
+    // buffer, or text that has been quiet for IDLE_FLUSH cycles. The merger must pick the
+    // first waiting core after the one it served last; so a core gets two pieces in a row
+    // only if nobody else was waiting. (Checking this on the pin instead gave false
+    // failures at the start and the end of the busy phase, when some cores had no
+    // whole line yet or had nothing left, and which of those happened depended on the
+    // simulator's order of the three writers.)
+    reg  [2:0] waiting;
+    reg  [1:0] want_pick;
+    integer    contended = 0;
+    always @(posedge clk) if (!rst) begin : u4_chk
+        integer l;
+        for (l = 0; l < 3; l = l + 1)
+            waiting[l] = !dut.l_empty[l] && (dut.nl_cnt[l] != 0 || dut.l_full[l] || dut.quiet[l] >= IDLE);
+        if (dut.state == 0 && waiting != 0) begin            // S_IDLE with a piece to send: a pick
+            case (dut.last)
+                2'd0:    want_pick = waiting[1] ? 2'd1 : waiting[2] ? 2'd2 : 2'd0;
+                2'd1:    want_pick = waiting[2] ? 2'd2 : waiting[0] ? 2'd0 : 2'd1;
+                default: want_pick = waiting[0] ? 2'd0 : waiting[1] ? 2'd1 : 2'd2;
+            endcase
+            if (!dut.any || dut.pick !== want_pick) begin
+                if (dut.any && dut.pick == dut.last) fail("U4 a core got two pieces in a row while another waited");
+                else                                 fail("U4 the merger did not pick the next waiting core");
+            end
+            if (waiting != 3'b001 && waiting != 3'b010 && waiting != 3'b100) contended = contended + 1;
+        end
+    end
+
     // ---- U6: tx_idle never claims idle while that core's bytes are still on their way ----
     integer pending [0:2];
     always @(posedge clk) begin : idle_chk
@@ -119,7 +148,16 @@ module tb_uart_merger;
     end
 
     // ---- writers ----
-    integer seed = 3;
+    // one random stream per writer: the three writers run at the same time, and the order a
+    // simulator runs them in must not change what each one writes (xsim and Icarus differ)
+    integer seed0 = 3, seed1 = 1003, seed2 = 2003;
+    function integer rnd(input integer l);
+        begin
+            if (l == 0)      rnd = $random(seed0);
+            else if (l == 1) rnd = $random(seed1);
+            else             rnd = $random(seed2);
+        end
+    endfunction
     task automatic write_byte(input integer l, input [7:0] v);   // automatic: three writers at once
         begin
             while (tx_full[l]) @(negedge clk);
@@ -132,8 +170,8 @@ module tb_uart_merger;
     task automatic write_line(input integer l, input integer len_max, input with_nl);
         integer j, n;
         begin
-            n = ($random(seed) & 32'h7FFF_FFFF) % (len_max + 1);
-            for (j = 0; j < n; j = j + 1) write_byte(l, 8'h20 + (($random(seed) & 32'h7FFF_FFFF) % 95));
+            n = (rnd(l) & 32'h7FFF_FFFF) % (len_max + 1);
+            for (j = 0; j < n; j = j + 1) write_byte(l, 8'h20 + ((rnd(l) & 32'h7FFF_FFFF) % 95));
             if (with_nl) write_byte(l, 8'h0A);
         end
     endtask
@@ -162,20 +200,21 @@ module tb_uart_merger;
         join
         while (tx_idle !== 3'b111) @(negedge clk);
         saturated = 0;
+        if (contended < 20) fail("U4 too few picks with two or more cores waiting (the check did not run)");
 
         // U1 / U3: random mix, at random moments: long lines, partial lines + pauses, empty lines
         fork
             for (w = 0; w < 40; w = w + 1) begin
-                write_line(0, 150, ($random(seed) & 3) != 0);
-                repeat (($random(seed) & 32'h7FFF_FFFF) % 400) @(negedge clk);
+                write_line(0, 150, (rnd(0) & 3) != 0);
+                repeat ((rnd(0) & 32'h7FFF_FFFF) % 400) @(negedge clk);
             end
             for (i = 0; i < 40; i = i + 1) begin
-                write_line(1, 90, ($random(seed) & 3) != 0);
-                repeat (($random(seed) & 32'h7FFF_FFFF) % 300) @(negedge clk);
+                write_line(1, 90, (rnd(1) & 3) != 0);
+                repeat ((rnd(1) & 32'h7FFF_FFFF) % 300) @(negedge clk);
             end
             for (k = 0; k < 40; k = k + 1) begin
-                write_line(2, 64, ($random(seed) & 7) != 0);
-                repeat (($random(seed) & 32'h7FFF_FFFF) % 500) @(negedge clk);
+                write_line(2, 64, (rnd(2) & 7) != 0);
+                repeat ((rnd(2) & 32'h7FFF_FFFF) % 500) @(negedge clk);
             end
         join
         // U5: a last bit of text without '\n' on each core: it must still come out
@@ -209,7 +248,7 @@ module tb_uart_merger;
             end
         join
 
-        $display("%0d pieces; text back: %0d / %0d / %0d bytes; %0d errors", pieces, n_got[0], n_got[1], n_got[2], errors);
+        $display("%0d pieces (%0d picks with a choice); text back: %0d / %0d / %0d bytes; %0d errors", pieces, contended, n_got[0], n_got[1], n_got[2], errors);
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
         $finish;

@@ -363,6 +363,17 @@ def clean_env_for_vivado(bin_dir):
 
 def run(cmd, timeout=600, cwd=ROOT, env=None):
     env = env or dict(os.environ, PYTHONDONTWRITEBYTECODE="1")   # never run stale cached Python
+    # cmd.exe treats unquoted '=' as a separator in batch-file arguments.
+    # Keep parameter overrides and plusargs intact through Vivado's .bat launchers.
+    if os.name == "nt" and str(cmd[0]).lower().endswith((".bat", ".cmd")):
+        quoted = []
+        for arg in cmd:
+            arg = str(arg)
+            item = subprocess.list2cmdline([arg])
+            if "=" in arg and not item.startswith('"'):
+                item = '"' + item + '"'
+            quoted.append(item)
+        cmd = " ".join(quoted)
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
