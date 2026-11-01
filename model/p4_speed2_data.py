@@ -74,7 +74,7 @@ if __name__ == "__main__":
             ok = True
             for name in FILES:
                 mine = FEED_DIR / name
-                same = mine.exists() and mine.read_bytes() == (Path(tmp) / name).read_bytes()
+                same = mine.exists() and mine.read_text() == (Path(tmp) / name).read_text()
                 ok = ok and same
                 if not same:
                     print(f"tb/vectors/feed_p4_speed2/{name} is out of date")
