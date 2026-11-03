@@ -25,6 +25,9 @@
 //      has check_dmem, all of core L's D-BRAM must equal the model's at the end
 //      (programs that read the market hardware store what they read, so this checks
 //      every value against the cycle-exact Python model)
+//   S6 if the folder has exp_seg.hex (seg_demo), the 8-digit display's 8 pages (16
+//      words) equal the model's at the end, and with the switches set to each page in
+//      turn, the digit and segment pins show that page, digit by digit (active low)
 // Core L's files are in the program folder; core M's and core H's in m/ and h/.
 //
 // Programs: soc_echo, cycle_read, smoke, board_check, benchmarks, market_probe,
@@ -59,10 +62,14 @@ module tb_soc;
     wire [95:0] exit_code;
     wire [31:0] pc;
     wire [63:0] cycle_count;
+    reg  [2:0]  sw = 3'd0;              // the display page (seg7_pages.v)
+    wire [7:0]  seg_n, an_n;
 
     hft_soc #(.CLKS_PER_BIT(CPB), .CORE_H_KIND(CORE_H_KIND)) dut (
         .clk(clk), .rst_n(rst_n), .core_on(core_on), .uart_txd(txd), .uart_rxd(rxd), .ext_freeze(1'b0),
-        .exited(exited), .exit_valid(exit_valid), .exit_code(exit_code), .cycle_count(cycle_count), .pc(pc));
+        .exited(exited), .exit_valid(exit_valid), .exit_code(exit_code), .cycle_count(cycle_count), .pc(pc),
+        .sw(sw), .seg_n(seg_n), .an_n(an_n));
+    defparam dut.u_seg.SCAN_BITS = 2;   // each digit lit 4 clocks: the whole display in 32 (board: 2^15 each)
 
     // ---- listen on the TX pin and put each core's text back together ----
     wire [7:0] heard;
@@ -138,7 +145,8 @@ module tb_soc;
     integer    n_exp [0:2];
     reg [31:0] load_buf [0:4095];
     reg [63:0] feed_buf [0:1023];
-    integer    dm_check, dm_bad, cores_in;
+    integer    dm_check, dm_bad, cores_in, sfd, sp, sd, seg_bad;
+    reg [31:0] exp_seg [0:15];
     reg [31:0] e_addr, e_size, e_data;
     reg [31:0] exp_exit [0:2];
     integer lst, efd, n, i, k, max_cycles, cyc, n_prog;
@@ -272,6 +280,38 @@ module tb_soc;
                     $display("  %0d D-BRAM words differ", dm_bad);
                     fail("S5 D-BRAM differs from the model");
                 end
+            end
+            // S6: the display's pages, and what the pins show for each switch setting
+            $sformat(fname, "%0s/core/%0s/exp_seg.hex", vec_dir, prog);
+            sfd = $fopen(fname, "r");
+            if (sfd != 0) begin
+                $fclose(sfd);
+                $readmemh(fname, exp_seg);
+                seg_bad = 0;
+                for (i = 0; i < 16; i = i + 1)
+                    if (dut.u_seg.pages[i] !== exp_seg[i]) begin
+                        if (seg_bad < 4) $display("  display word %0d: %h, want %h", i, dut.u_seg.pages[i], exp_seg[i]);
+                        seg_bad = seg_bad + 1;
+                    end
+                if (seg_bad) fail("S6 display pages differ from the model");
+                for (sp = 0; sp < 8; sp = sp + 1) begin
+                    sw = sp;
+                    repeat (40) @(negedge clk);                   // 2 sync flip-flops + a whole scan
+                    for (i = 0; i < 64; i = i + 1) begin          // two whole scans, every clock
+                        @(negedge clk);
+                        for (sd = 0; sd < 8; sd = sd + 1)
+                            if (an_n == ~(8'b1 << sd) &&
+                                seg_n !== ~exp_seg[2 * sp + sd / 4][8 * (sd % 4) +: 8]) begin
+                                if (seg_bad < 4) $display("  page %0d digit %0d: segments %b, want %b", sp, sd, ~seg_n,
+                                                          exp_seg[2 * sp + sd / 4][8 * (sd % 4) +: 8]);
+                                seg_bad = seg_bad + 1;
+                            end
+                        if (an_n != 8'hFE && an_n != 8'hFD && an_n != 8'hFB && an_n != 8'hF7 &&
+                            an_n != 8'hEF && an_n != 8'hDF && an_n != 8'hBF && an_n != 8'h7F) seg_bad = seg_bad + 1;
+                    end
+                end
+                sw = 3'd0;
+                if (seg_bad) fail("S6 the display pins don't show the page the switches pick");
             end
             // S4
             if (overrun_seen) fail("S4 receive overrun");
