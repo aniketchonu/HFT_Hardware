@@ -107,6 +107,12 @@ def is_shared(addr):
     return 0 <= addr - H.ADDR_SHARED < H.MEM_SHARED_BYTES
 
 
+def seg_index(addr):
+    """the 8-digit display's pages (rtl/periph/seg7_pages.v): word 0..15, or None"""
+    k = addr - H.ADDR_SEG
+    return k // 4 if 0 <= k < 8 * H.SEG_PAGES else None
+
+
 def shared_index(addr):
     if addr % 4:
         raise SimError(f"shared RAM: word accesses only (address 0x{addr:08X})")
@@ -209,6 +215,7 @@ class ISS:
         self.core_id = 0               # 0 L, 1 M, 2 H (Step 15: SYS CORE_ID, my lane)
         self.mailbox = Mailbox()       # messages between cores (shared by model/multi_iss.py)
         self.shared = None             # optional list of words: the shared RAM (Step 14, model/multi_iss.py)
+        self.seg = [0] * (2 * H.SEG_PAGES)  # the 8-digit display's pages (core L's bus only; seg_demo)
         self.extra_cycles = 0          # cycles this core waited for the shared RAM (set by multi_iss.py)
         self.ema = ema                 # Phase 3: core L has ema.upd / ema.rd
         self.mac = mac                 # Phase 3: core M has mac.clr / mac / mac.rd
@@ -304,6 +311,8 @@ class ISS:
                 return self.market.tout[self.core_id] & MASK32
         if addr == H.ADDR_CYCLE + H.CYCLE_TOUT_OFF:
             return self.t_out & MASK32
+        if self.core_id == 0 and seg_index(addr) is not None:
+            return self.seg[seg_index(addr)]
         return 0
 
     def _mmio_write(self, addr, value, size):
@@ -327,6 +336,8 @@ class ISS:
         elif self.market is not None and market_owns(addr):
             t = self.model_cycles() + self.t["store_edge"] + self.store_delay()
             self.market.write(addr, value, t, self.core_id)
+        elif self.core_id == 0 and seg_index(addr) is not None:
+            self.seg[seg_index(addr)] = value          # the display keeps the whole word (word stores only)
         elif addr == H.ADDR_SYS + H.SYS_EXIT_OFF:
             self.result.exit_code = value
             self.result.reason = "exit"
