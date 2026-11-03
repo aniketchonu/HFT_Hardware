@@ -17,6 +17,7 @@
 #define ADDR_MAILBOX         0xF0000050u
 #define ADDR_CLASSIFIER      0xF0000060u
 #define ADDR_FEED_CTRL       0xF0000070u
+#define ADDR_SEG             0xF0000080u
 #define ADDR_SYS             0xF00000F0u
 #define ADDR_SHARED          0xF0001000u
 #define MEM_SHARED_BYTES     0x400u
@@ -76,6 +77,9 @@
 #define LANE_SIGNAL_OFF      0x3Cu
 #define LANE_IRQ_OFF         0x40u
 #define LANE_IRQT_OFF        0x44u
+#define SEG_LO_OFF           0x0u
+#define SEG_HI_OFF           0x4u
+#define SEG_PAGES            0x8u
 #define IRQ_PENDING          0x1u
 #define IRQ_ENABLE           0x2u
 #define SYS_ID_VALUE         0x48465433u

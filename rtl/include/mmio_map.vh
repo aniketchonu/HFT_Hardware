@@ -35,6 +35,7 @@
 `define ADDR_MAILBOX       32'hF000_0050
 `define ADDR_CLASSIFIER    32'hF000_0060
 `define ADDR_FEED_CTRL     32'hF000_0070
+`define ADDR_SEG           32'hF000_0080   // the 8-digit display (seg7_pages.v): 8 pages, core L only
 `define ADDR_SYS           32'hF000_00F0
 
 // ---- shared RAM (Step 14): 1 KB the three cores share, through the arbiter ----
@@ -122,6 +123,11 @@
                                    //    0 / 0 after reset (lanes L / M: reads 0)
 `define LANE_IRQT_OFF      8'h44   // lane H only (Step 28): R core H's cycle counter [31:0] on the
                                    //    last jump (its book change's TIN): reaction = now - IRQ_T
+`define SEG_LO_OFF         8'h00   // + 8 x page (0..7): RW digits 3..0 of that page ([7:0] = digit 0, the rightmost)
+`define SEG_HI_OFF         8'h04   // + 8 x page: RW digits 7..4 ([31:24] = digit 7, the leftmost).
+                                   //    A digit byte: bit0..6 segments a..g, bit7 the dot, 1 = lit.
+                                   //    The board shows page SW[2:0]. Word stores only.
+`define SEG_PAGES          8
 `define IRQ_PENDING        32'h1
 `define IRQ_ENABLE         32'h2
 
