@@ -15,7 +15,7 @@ rtl/core/      the processor (5-stage RV32IM pipeline, Phase 3 options HAS_EMA /
 rtl/core3/     core H's 3-stage RV32IM pipeline with one interrupt (Step 28, from our Lab 5B design);
                see rtl/core3/NOTES.md
 rtl/mem/       instruction and data memory (block RAM), shared RAM + 3-way arbiter
-rtl/periph/    UART, output merger (three cores, one UART)
+rtl/periph/    UART, output merger (three cores, one UART), the 8-digit display (seg7_pages.v)
 rtl/feed/      feed memory, message parser, feed unit, classifier, dispatcher, market_lanes (the 3 lanes)
 rtl/orderbook/ order book
 rtl/lanes/     each lane's own hardware (Phase 2): ema_unit.v (lane L), mom_unit.v (lane M), jump_unit.v (lane H), risk_check.v (every lane)
@@ -27,8 +27,9 @@ model/         Python reference models + their tests
 sw/lib/        startup code, linker script, hardware helpers (hal.h), small C library (libc.h),
                the Phase 3 instructions for C (custom.h)
 sw/programs/   C programs, one folder each: smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench,
-               p4_demo, p4_speed, p4_speed2, lane_demo3
+               p4_demo, p4_speed, p4_speed2, lane_demo3, seg_demo
 scripts/       build and test scripts
+tools/viz/     hft_replay.html: the visual demo (open in Chrome / Edge, reads the board live), see docs/BOARD.md
 tests/board/   small designs for checking the board itself (UART hello / echo)
 constraints/   pin files (.xdc); nexys_a7.xdc goes with top_board.v
 docs/          report, diagrams, verification plan
@@ -142,3 +143,5 @@ Phase 3 (three different cores; details in `docs/PHASE3_SPEC.md`):
 - [x] Step 27: on the board: `p3_bench` and `lane_demo2` print exactly what the model says, byte for byte, 2 runs each; 50 MHz met (WNS +0.172 ns, WHS +0.028 ns). Reports in `docs/results/phase3/`
 - [ ] Phase 4 mini demo (`p4_demo`, `docs/PHASE4_MINI_DEMO_SPEC.md`): live trade events on the UART, predicted vs measured cycles of a fixed decision kernel, C vs custom instructions on the same work, LED4 = fail. Simulation and build done; board run pending
 - [ ] Step 28: core H becomes a 3-stage pipeline (based on our Lab 5B design) with an interrupt from the jump detector, behind `CORE_H_KIND` (default 0 = the system above). Done in simulation (63 tests): exact cycles against its own timing model (1 cycle per taken branch instead of 2), 8 interrupt programs, `lane_demo3` in the full system: lane H reacts to a jump in 12 cycles with the interrupt, 16-58 (average 37) by polling. Vivado build and board run still to do
+- [ ] `seg_demo`: C cycles vs hardware cycles on the board's 8-digit display. Core L times the same 512-message order-book work in C (28,400 cycles) and in hardware (529), writes the results to the display and finishes; flip SW0 for C / hardware, SW1 for the speed-up (53.7x), SW2 for per message (`rtl/periph/seg7_pages.v`, see `docs/BOARD.md`). Simulation done; board run pending
+- [ ] Visual demo `tools/viz/hft_replay.html`: open in Chrome / Edge, connect to the board, press reset, and watch `p4_demo` trade: bid / ask of the three stocks, every decision, software vs hardware reaction, predicted vs measured cycles; Replay without a board (`docs/BOARD.md`). Board run pending
