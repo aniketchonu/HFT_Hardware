@@ -504,6 +504,75 @@ vivado -mode batch -source scripts/program_board.tcl -tclargs p4_speed2
 python scripts/board_check.py --port COM8 --prog p4_speed2 --runs 2
 ```
 
+## C cycles vs hardware cycles on the 8-digit display (`seg_demo`)
+
+`sw/programs/seg_demo` (core L alone) does the order-book work of `p4_speed` twice: the
+feed unit plays 512 messages into the three lane books (hardware), then core L does the
+same checks, routing and book updates in C on the same messages. Both are timed with the
+cycle counter and compared level by level. Then core L writes the results to the board's
+8-digit display and finishes. The display keeps them (`rtl/periph/seg7_pages.v`, 8 pages);
+**flip the switches to choose what it shows**:
+
+| SW2 | SW1 | SW0 | Display | Meaning |
+|---|---|---|---|---|
+| down | down | down | `C   28400` | C on core L: 28,400 cycles for the 512 messages |
+| down | down | **up** | `H     529` | the hardware: 529 cycles |
+| down | **up** | any | `SP   53.7` | speed-up, C / hardware (`5P` is how S looks on 7 segments) |
+| **up** | down | down | `C.   55.5` | per message: C |
+| **up** | down | **up** | `H.    1.0` | per message: hardware (one message per clock) |
+| **up** | **up** | any | `SP   53.7` | speed-up |
+
+If C and the hardware ever disagree, every page shows `FAIL` and the number of failed
+checks (and LED4 lights, as in every program). These are the model's numbers; the board must
+show the same, and prints them on the UART too, so `board_check` compares them byte for
+byte. The speed-up is a bit lower than `p4_speed`'s 59.8x because the C code here does only
+the book work (`p4_speed`'s C loop also keeps lane M's price history for its second test).
+
+```
+vivado -mode batch -source scripts/build_board.tcl -tclargs seg_demo
+vivado -mode batch -source scripts/program_board.tcl -tclargs seg_demo
+python scripts/board_check.py --port COM8 --prog seg_demo --runs 2
+```
+
+(from Ubuntu: the `cmd.exe /c "$(wslpath -w "$V") ..."` form, see "Running from Ubuntu (WSL) on
+Windows".) The red reset button runs the program again; the display is blank for the
+fraction of a millisecond before the new numbers are written. The display pins and SW0-2 are in `constraints/nexys_a7.xdc`; every
+other program leaves the display blank.
+
+## The visual demo: Market Replay (`tools/viz/hft_replay.html`)
+
+A web page that draws what the board does while `p4_demo` runs (and shows `seg_demo`'s numbers).
+**Double-click `tools/viz/hft_replay.html`** (Chrome or Edge), program the board with `p4_demo`
+as usual, then:
+
+1. **Connect board**: pick the board's COM port (the one `board_check --list` shows). Close
+   `board_check` / PuTTY first: only one program can have the port open.
+2. Press the red **CPU RESET** button. The board prints its text as always; the page reads it
+   and plays it back at a pace you can follow (the board does the whole run in about 1 ms and
+   prints it in under a second). The **pace** slider changes the speed.
+
+What it shows:
+- one row per lane (stock 3 / 6 / 9), two charts each: round 1 (the strategy in C) and round 2
+  (the lane hardware + risk checks). The green / red lines are the best bid / ask after every
+  book change of the feed; blue dots are the changes the core noticed; ▲ BUY / ▼ SELL markers
+  are its decisions (✕ = rejected by the risk checks, hover for the reason), and the dotted
+  line after a marker is the reaction time. The x axis is cycles from the first change the
+  core noticed (50 cycles = 1 µs), the same numbers the board prints.
+- software vs hardware reaction time per lane (bars), the kernel's C vs custom-instruction
+  cycles with predicted vs measured ("EXACT" when they are equal), the overall verdict;
+- `seg_demo`: C vs hardware cycles and the 8-digit display, with clickable switches.
+- the board's text at the bottom, as it arrives.
+
+**Replay p4_demo / Replay seg_demo** play the same show without a board, from the model's
+text (what the board must print). **Load log** plays a saved board output (for example
+`board_check ... | tee log.txt`). Listening costs the board nothing: it prints the same text
+whether the page is connected or not.
+
+The price lines are not sent by the board (it only prints the moments it acted): they come from
+`model/viz_data.py`, which runs `p4_demo` on the three-core model, records every book change,
+and checks that every event the model prints sits exactly on one of them (test `py_viz_data`).
+After changing `p4_demo` or the feed: `python model/viz_data.py` (rewrites the data in the page).
+
 ## One core, three lanes (Step 13)
 
 `sw/programs/lanes_check` sends stock 3 to lane L, 6 to lane M and 9 to lane H, plays the
