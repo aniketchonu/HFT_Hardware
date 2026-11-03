@@ -10,6 +10,7 @@
 //                       \--> mailbox3     (messages between cores, KILL)
 //                       \--> shared_ram   (1 KB, through the 3-way arbiter)
 //   the three UART registers --> uart_merger --> one UART (whole lines, "L: " / "M: " / "H: ")
+//   core L's MMIO bus --> seg7_pages (the 8-digit display: 8 pages core L fills, sw picks one)
 //
 // Each core's MMIO read data is the OR of all of these (each answers 0 for
 // addresses it doesn't own). A core waits (ext_freeze) only when the shared RAM's
@@ -55,7 +56,11 @@ module hft_soc #(
     output wire [2:0]  exit_valid,      // 1-cycle pulse per core on SYS_EXIT
     output wire [95:0] exit_code,       // 32 bits per core
     output wire [63:0] cycle_count,     // core L's counter
-    output wire [31:0] pc               // core L's fetch address
+    output wire [31:0] pc,              // core L's fetch address
+    // the 8-digit display (seg7_pages.v): page sw[2:0] is shown
+    input  wire [2:0]  sw,
+    output wire [7:0]  seg_n,           // {DP, CG .. CA}, active low
+    output wire [7:0]  an_n             // digit 7 .. 0, active low
 );
     // ---------------- per-core buses ----------------
     wire [95:0] imem_raddr, imem_rdata, dmem_raddr, dmem_addr, dmem_wdata, dmem_rdata;
@@ -63,6 +68,7 @@ module hft_soc #(
     wire [11:0] dmem_wstrb;
     wire [2:0]  dmem_we, dmem_re, mmio_en, mmio_wen, mmio_ren, mmio_strobe, mmio_req, freeze;
     wire [95:0] dev_rdata, mkt_rdata, mb_rdata, sh_rdata, cycle_lo;
+    wire [31:0] seg_rdata;
     wire [2:0]  mkt_hit, mb_hit, sh_hit, sh_wait, st_in, st_out, dev_exited;
     wire [2:0]  tx_valid, tx_full, tx_idle;
     wire [23:0] tx_byte;
@@ -126,7 +132,8 @@ module hft_soc #(
 
             assign cycle_lo[32*g +: 32] = cycles[64*g +: 32];
             assign mmio_rdata[32*g +: 32] = dev_rdata[32*g +: 32] | mkt_rdata[32*g +: 32]
-                                          | mb_rdata[32*g +: 32] | sh_rdata[32*g +: 32];
+                                          | mb_rdata[32*g +: 32] | sh_rdata[32*g +: 32]
+                                          | (g == 0 ? seg_rdata : 32'h0);
         end
     endgenerate
 
@@ -151,6 +158,12 @@ module hft_soc #(
         .clk(clk), .rst(!rst_n),
         .tx_valid(tx_valid), .tx_byte(tx_byte), .tx_full(tx_full), .tx_idle(tx_idle),
         .uart_txd(uart_txd), .uart_rxd(uart_rxd), .rx_got(rx_got), .rx_data(rx_data));
+
+    // the display, on core L's bus only
+    seg7_pages u_seg (
+        .clk(clk), .rst(!rst_n),
+        .en(mmio_en[0]), .wen(mmio_wen[0]), .addr(mmio_addr[31:0]), .wdata(mmio_wdata[31:0]),
+        .rdata(seg_rdata), .sw(sw), .seg_n(seg_n), .an_n(an_n));
 
     assign cycle_count = cycles[63:0];
     assign pc = imem_raddr[31:0];
