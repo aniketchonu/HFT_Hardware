@@ -6,6 +6,8 @@
 //   CPU_RESETN (red button) + MMCM locked --2 flip-flops--> rst_n
 //   UART_TXD_IN  (PC -> FPGA, pin C4) ---> uart_rxd
 //   UART_RXD_OUT (FPGA -> PC, pin D4) <--- uart_txd
+//   SW[2:0] ---> which page of the 8-digit display is shown; CA..CG, DP, AN[7:0] <--- the display
+//                (seg7_pages.v; seg_demo fills the pages: C cycles, hardware cycles, speed-up)
 //
 // LEDs:
 //   LED[0]     heartbeat, blinks about 1.5 times a second (the 50 MHz clock runs)
@@ -83,7 +85,10 @@ module top_board #(
     input  wire        CPU_RESETN,              // red button, 0 while pressed
     input  wire        UART_TXD_IN,             // from the PC
     output wire        UART_RXD_OUT,            // to the PC
-    output wire [15:0] LED
+    output wire [15:0] LED,
+    input  wire [2:0]  SW,                      // display page (seg_demo: SW0 C / hardware, SW1 speed-up)
+    output wire        CA, CB, CC, CD, CE, CF, CG, DP,   // the 8-digit display, active low
+    output wire [7:0]  AN
 );
     // ---------------- 100 MHz -> 50 MHz ----------------
     wire clk, locked;
@@ -134,7 +139,8 @@ module top_board #(
         .clk(clk), .rst_n(rst_n), .core_on(CORES),
         .uart_txd(UART_RXD_OUT), .uart_rxd(UART_TXD_IN), .ext_freeze(1'b0),
         .exited(exited), .exit_valid(exit_valid), .exit_code(exit_code),
-        .cycle_count(cycle_count), .pc(pc));
+        .cycle_count(cycle_count), .pc(pc),
+        .sw(SW), .seg_n({DP, CG, CF, CE, CD, CC, CB, CA}), .an_n(AN));
 
     // ---------------- LEDs ----------------
     reg [24:0] beat = 25'd0;                    // 2^25 / 50 MHz = 0.67 s per blink cycle
