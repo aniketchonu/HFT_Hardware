@@ -92,7 +92,7 @@ close $fh
 # ---------------- sources ----------------
 set src [concat [glob [file join $root rtl core *.v]] [glob [file join $root rtl core3 *.v]]]
 foreach f {rtl/mem/imem_bram.v rtl/mem/dmem_bram.v rtl/periph/uart_tx.v rtl/periph/uart_rx.v
-           rtl/periph/sync_fifo.v rtl/periph/uart_merger.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
+           rtl/periph/sync_fifo.v rtl/periph/uart_merger.v rtl/periph/seg7_pages.v rtl/mmio/mmio_devices.v rtl/mmio/market_regs.v
            rtl/mmio/mailbox3.v rtl/mem/shared_ram.v rtl/mem/arbiter3.v
            rtl/feed/feed_bram.v rtl/feed/msg_parser.v rtl/feed/feed_unit.v
            rtl/feed/classifier.v rtl/feed/dispatcher.v rtl/feed/market_lanes.v
