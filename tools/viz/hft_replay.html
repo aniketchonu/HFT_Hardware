@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HFT Market Replay</title>
+<!--
+  hft_replay.html - the visual demo of p4_demo (and seg_demo) on the Nexys A7 board.
+
+  Open this file in Chrome or Edge (double-click). "Connect board" reads the board's
+  UART (115200 baud) straight from the browser (Web Serial); press the red CPU RESET
+  button and the page draws what the board prints: every price change of the three
+  lanes' stocks, the moments each core noticed one and what it decided, the software vs
+  hardware latency, the kernel's predicted vs measured cycles. The board prints all of
+  it in under a second; the page plays it back at a pace you can follow (speed slider).
+  Listening costs the board nothing: it prints the same text whether anyone reads it.
+  "Replay" plays the same show without a board, from the model's expected text (the
+  text board_check compares the board with). "Load log" plays a saved board output.
+
+  The price lines come from model/viz_data.py, which runs p4_demo on the three-core
+  model and records every book change; it checks that every event the board prints
+  sits on one of them (test py_viz_data). Don't edit the data block by hand.
+-->
+<style>
+:root {
+  --bg: #0b0f14; --panel: #111821; --panel2: #0e141c; --line: #1f2a37; --text: #d6e2ee; --dim: #7d8fa3;
+  --bid: #2fd17c; --ask: #ff5c6c; --accent: #4cc2ff; --warn: #ffb547; --rej: #8a96a6; --hw: #b48cff;
+  --mono: "Cascadia Mono", Consolas, "DejaVu Sans Mono", Menlo, monospace;
+  --sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); overflow-x: hidden; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; background: rgba(11,15,20,.96); z-index: 5; }
+h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+h1 small { color: var(--dim); font-weight: 400; margin-left: 8px; font-size: 13px; }
+.pill { font: 12px var(--mono); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); }
+.pill.live { color: var(--bid); border-color: var(--bid); }
+.pill.replay { color: var(--accent); border-color: var(--accent); }
+.spacer { flex: 1; }
+button, label.btn { font: 13px var(--sans); background: #18222e; color: var(--text); border: 1px solid #2a3a4c; border-radius: 6px;
+  padding: 7px 12px; cursor: pointer; }
+button:hover, label.btn:hover { border-color: var(--accent); }
+button.primary { background: #0f3550; border-color: var(--accent); }
+.speed { font: 12px var(--mono); color: var(--dim); display: flex; align-items: center; gap: 6px; }
+main { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
+.stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.stat b { display: block; font: 600 22px var(--mono); }
+.stat span { font-size: 12px; color: var(--dim); }
+.note { color: var(--dim); font-size: 13px; margin: 0 0 12px; }
+.lane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+.lane h2 { font-size: 15px; margin: 0 0 2px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.lane h2 .tag { font: 700 13px var(--mono); padding: 2px 8px; border-radius: 4px; background: #1b2a3a; color: var(--accent); }
+.lane h2 .sub { color: var(--dim); font-weight: 400; font-size: 13px; }
+.rounds { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.round { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 4px; position: relative; }
+.round .rt { font: 12px var(--mono); color: var(--dim); display: flex; flex-direction: column; gap: 2px; padding: 0 4px 4px; }
+.round .rt b { color: var(--text); font-weight: 600; }
+svg { display: block; width: 100%; height: auto; }
+.axis text { fill: var(--dim); font: 10px var(--mono); }
+.axis line, .grid line { stroke: var(--line); }
+.cursor { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 3 3; }
+.mk { cursor: pointer; transition: transform .25s; transform-box: fill-box; transform-origin: center; }
+.mk.pop { animation: pop .5s ease-out; }
+@keyframes pop { 0% { transform: scale(2.6); opacity: 0; } 60% { transform: scale(1.2); opacity: 1; } 100% { transform: scale(1); } }
+.legend { display: flex; gap: 14px; font: 12px var(--mono); color: var(--dim); flex-wrap: wrap; margin: 4px 0 12px; }
+.legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; }
+.two { display: grid; grid-template-columns: 1.1fr .9fr; gap: 14px; margin-bottom: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.card h3 { margin: 0 0 8px; font-size: 14px; }
+.race-row { display: grid; grid-template-columns: 26px 1fr 150px; gap: 10px; align-items: center; margin: 10px 0; font: 12px var(--mono); }
+.race-row .who { font-weight: 700; color: var(--accent); }
+.bar { height: 14px; background: #16202b; border-radius: 3px; position: relative; overflow: hidden; margin: 3px 0; }
+.bar > div { height: 100%; width: 0; border-radius: 3px; transition: width 1s ease-out; }
+.bar.sw > div { background: linear-gradient(90deg, #8a5a1e, var(--warn)); }
+.bar.hw > div { background: linear-gradient(90deg, #4d3a8a, var(--hw)); }
+.bar small { position: absolute; left: 6px; top: -1px; font: 11px var(--mono); color: #0b0f14; font-weight: 700; mix-blend-mode: normal; }
+.gain { color: var(--bid); font-weight: 700; }
+table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+th, td { text-align: right; padding: 6px 6px; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--dim); font-weight: 400; }
+.stamp { display: inline-block; font: 700 11px var(--mono); padding: 2px 7px; border-radius: 4px; border: 1.5px solid; transform: rotate(-4deg); }
+.stamp.pass { color: var(--bid); border-color: var(--bid); }
+.stamp.fail { color: var(--ask); border-color: var(--ask); }
+.stamp.wait { color: var(--dim); border-color: var(--line); }
+.verdict { margin-top: 10px; font: 700 15px var(--mono); }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: center; }
+.disp { background: #050607; border: 1px solid #222; border-radius: 8px; padding: 14px; }
+.sws { display: flex; gap: 14px; margin-top: 12px; font: 12px var(--mono); color: var(--dim); }
+.sw-t { display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+.sw-t .knob { width: 18px; height: 34px; border-radius: 4px; background: #222b36; border: 1px solid #3a4a5c; position: relative; }
+.sw-t .knob::after { content: ""; position: absolute; left: 2px; right: 2px; height: 14px; border-radius: 3px; background: #cfd8e3; bottom: 2px; transition: bottom .15s; }
+.sw-t.up .knob::after { bottom: 16px; }
+.big { font: 700 44px var(--mono); color: var(--bid); }
+.ticker { background: #070a0e; border: 1px solid var(--line); border-radius: 10px; height: 230px; overflow: auto; padding: 8px 12px;
+  font: 12px/1.5 var(--mono); white-space: pre; }
+.ticker .L { color: #7fd0ff; } .ticker .M { color: #ffd27f; } .ticker .H { color: #d6a8ff; }
+.ticker .new { background: #13283a; }
+#tip { position: fixed; pointer-events: none; background: #0d1620; border: 1px solid var(--accent); border-radius: 6px; padding: 8px 10px;
+  font: 12px/1.45 var(--mono); display: none; z-index: 10; max-width: 340px; }
+.hidden { display: none; }
+@media (max-width: 1000px) {
+  .rounds, .two, .seg { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  header { position: static; }
+  main, header { padding-left: 16px; padding-right: 16px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>HFT on RISC-V <small>Market Replay · Nexys A7 · 50 MHz · 3 cores</small></h1>
+  <span id="status" class="pill">no data</span>
+  <span class="spacer"></span>
+  <button id="bConnect" class="primary">Connect board</button>
+  <button id="bReplay">Replay p4_demo</button>
+  <button id="bReplaySeg">Replay seg_demo</button>
+  <label class="btn">Load log<input id="fLog" type="file" accept=".txt,.log" hidden></label>
+  <span class="speed">pace <input id="speed" type="range" min="0" max="4" value="2"> <span id="speedTxt">1x</span></span>
+</header>
+<main>
+  <p class="note" id="help">Connect the board (Chrome / Edge), then press the red CPU RESET button on it. Or press Replay to see the
+    same run from the model. The board does everything below in about 1 ms and prints it in under a second; the page plays it back slowly.</p>
+
+  <div class="stats">
+    <div class="stat"><b id="sMsgs">0</b><span>feed messages played</span></div>
+    <div class="stat"><b id="sChanges">0</b><span>book changes (3 lanes)</span></div>
+    <div class="stat"><b id="sDec">0</b><span>decisions sent</span></div>
+    <div class="stat"><b id="sAcc" style="color:var(--bid)">0</b><span>accepted by risk checks</span></div>
+    <div class="stat"><b id="sRej" style="color:var(--rej)">0</b><span>rejected by risk checks</span></div>
+    <div class="stat"><b id="sLat">-</b><span>avg reaction, hardware round</span></div>
+  </div>
+
+  <div class="legend">
+    <span><i style="background:var(--bid)"></i>best bid</span>
+    <span><i style="background:var(--ask)"></i>best ask</span>
+    <span><i style="background:var(--accent);height:8px;width:8px;border-radius:50%"></i>core noticed a change</span>
+    <span style="color:var(--bid)">▲ BUY accepted</span>
+    <span style="color:var(--ask)">▼ SELL accepted</span>
+    <span style="color:var(--rej)">✕ rejected (hover for why)</span>
+    <span>x axis: cycles from the first change the core noticed (50 cycles = 1 µs)</span>
+  </div>
+
+  <div id="lanes"></div>
+
+  <div class="two">
+    <div class="card">
+      <h3>Software vs lane hardware: book change → decision (cycles)</h3>
+      <div id="race"></div>
+      <p class="note" style="margin:6px 0 0">Round 1: the strategy in C on the core. Round 2: the lane's hardware unit + risk checks.
+        Bars: average, with min..max.</p>
+    </div>
+    <div class="card">
+      <h3>Every cycle predicted: decision kernel, C vs custom instructions</h3>
+      <table id="kernel"><thead><tr><th>core</th><th>C</th><th>custom</th><th>speed-up</th><th>predicted</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="verdict" id="verdict"></div>
+    </div>
+  </div>
+
+  <div class="card hidden" id="segCard" style="margin-bottom:14px">
+    <h3>seg_demo: 512 messages into 3 order books, C on core L vs the hardware</h3>
+    <div class="seg">
+      <div>
+        <div class="race-row" style="grid-template-columns:70px 1fr 110px"><span class="who">C</span>
+          <div class="bar sw"><div id="segBarC"></div></div><span id="segC">-</span></div>
+        <div class="race-row" style="grid-template-columns:70px 1fr 110px"><span class="who">HW</span>
+          <div class="bar hw"><div id="segBarH"></div></div><span id="segH">-</span></div>
+        <div><span class="big" id="segSp">-</span> <span class="note">faster in hardware (one message per clock)</span></div>
+      </div>
+      <div>
+        <div class="disp"><svg id="segSvg" viewBox="0 0 400 80"></svg></div>
+        <div class="sws" id="sws"></div>
+        <p class="note" style="margin-top:8px">The board's 8-digit display, as it shows these numbers. Click the switches, like on the board.</p>
+      </div>
+    </div>
+  </div>
+
+  <h3 style="font-size:14px;margin:0 0 6px">Board output</h3>
+  <div class="ticker" id="ticker"></div>
+</main>
+<div id="tip"></div>
+
+<script>
+const DATA = /*VIZ_DATA*/{"source":"model/viz_data.py from tb/vectors/core/p4_demo (do not edit)","lanes":[{"lane":"L","rounds":[{"series":[[-47,17471,0],[-34,17471,17480],[-26,17471,17480],[-23,17472,17480],[-21,17472,17480],[-12,17472,17480],[-9,17472,17480],[0,17472,17480],[8,17472,17480],[33,17472,17480],[38,17472,17480],[57,17472,17480],[76,17474,17480],[95,17474,17480],[109,17474,17480],[110,17473,17480],[112,17473,17480],[138,17473,17478],[142,17473,17478],[149,17473,17478],[160,17473,17478],[166,17473,17478],[189,17473,17478],[195,17473,17476],[198,17473,17476],[202,17473,17476],[204,17473,17476],[212,17472,17476],[221,17472,17476],[233,17472,17476],[243,17472,17476],[248,17472,17476],[273,17472,17476],[286,17472,17476],[289,17472,17476],[298,17472,17476],[304,17472,17475],[307,17471,17475],[310,17471,17475],[325,17471,17475],[328,17471,17475],[344,17471,17475],[366,17471,17475],[368,17471,17475],[372,17471,17475],[373,17471,17475],[383,17471,17475],[389,17471,17475],[409,17471,17475],[419,17471,17475],[424,17472,17475],[432,17472,17475],[441,17472,17473],[455,17472,17473],[459,17472,17473],[494,17472,17473],[502,17472,17473],[504,17472,17473],[522,17472,17473],[537,17472,17473],[541,17472,17473],[547,17472,17473],[552,17472,17473],[560,17472,17474],[576,17472,17474],[597,17472,17474],[607,17472,17474],[616,17472,17474],[617,17472,17474],[640,17472,17474],[647,17472,17473],[659,17472,17473],[701,17472,17474],[707,17472,17474],[724,17472,17474],[726,17472,17474],[729,17472,17474],[740,17472,17474],[741,17472,17474],[742,17472,17474],[745,17473,17474],[746,17473,17474],[752,17473,17474],[776,17473,17474],[788,17473,17474],[792,17473,17474],[813,17473,17474],[827,17473,17474],[828,17473,17474],[847,17473,17474],[856,17473,17474],[871,17473,17474],[896,17473,17474],[899,17473,17474],[901,17473,17474],[910,17473,17474],[911,17473,17474],[913,17473,17474],[920,17473,17474],[958,17473,17474],[973,17473,17474]],"events":4,"read_later":1},{"series":[[-47,17471,0],[-34,17471,17480],[-26,17471,17480],[-23,17472,17480],[-21,17472,17480],[-12,17472,17480],[-9,17472,17480],[0,17472,17480],[8,17472,17480],[33,17472,17480],[38,17472,17480],[57,17472,17480],[76,17474,17480],[95,17474,17480],[109,17474,17480],[110,17473,17480],[112,17473,17480],[138,17473,17478],[142,17473,17478],[149,17473,17478],[160,17473,17478],[166,17473,17478],[189,17473,17478],[195,17473,17476],[198,17473,17476],[202,17473,17476],[204,17473,17476],[212,17472,17476],[221,17472,17476],[233,17472,17476],[243,17472,17476],[248,17472,17476],[273,17472,17476],[286,17472,17476],[289,17472,17476],[298,17472,17476],[304,17472,17475],[307,17471,17475],[310,17471,17475],[325,17471,17475],[328,17471,17475],[344,17471,17475],[366,17471,17475],[368,17471,17475],[372,17471,17475],[373,17471,17475],[383,17471,17475],[389,17471,17475],[409,17471,17475],[419,17471,17475],[424,17472,17475],[432,17472,17475],[441,17472,17473],[455,17472,17473],[459,17472,17473],[494,17472,17473],[502,17472,17473],[504,17472,17473],[522,17472,17473],[537,17472,17473],[541,17472,17473],[547,17472,17473],[552,17472,17473],[560,17472,17474],[576,17472,17474],[597,17472,17474],[607,17472,17474],[616,17472,17474],[617,17472,17474],[640,17472,17474],[647,17472,17473],[659,17472,17473],[701,17472,17474],[707,17472,17474],[724,17472,17474],[726,17472,17474],[729,17472,17474],[740,17472,17474],[741,17472,17474],[742,17472,17474],[745,17473,17474],[746,17473,17474],[752,17473,17474],[776,17473,17474],[788,17473,17474],[792,17473,17474],[813,17473,17474],[827,17473,17474],[828,17473,17474],[847,17473,17474],[856,17473,17474],[871,17473,17474],[896,17473,17474],[899,17473,17474],[901,17473,17474],[910,17473,17474],[911,17473,17474],[913,17473,17474],[920,17473,17474],[958,17473,17474],[973,17473,17474]],"events":2,"read_later":0}]},{"lane":"M","rounds":[{"series":[[0,0,2939],[23,0,2939],[32,0,2939],[33,0,2939],[57,0,2939],[64,0,2939],[78,0,2939],[122,0,2939],[123,0,2939],[158,0,2939],[164,0,2939],[171,0,2939],[172,0,2939],[185,0,2939],[202,0,2940],[216,2937,2940],[218,2937,2940],[220,2937,2940],[228,2937,2940],[230,2937,2946],[235,2937,2946],[237,2937,2950],[254,2937,2950],[267,2937,2950],[279,2937,2950],[289,2937,2950],[297,2937,2950],[301,2937,2950],[318,2937,2950],[330,2937,2960],[335,2937,2960],[356,2937,2960],[357,2937,2960],[360,2937,2989],[361,2937,2989],[378,2964,2989],[387,2964,2989],[393,2964,2989],[409,2982,2989],[418,2982,2989],[458,2982,2989],[476,2988,2989],[477,2988,2989],[479,2988,2998],[483,2988,2998],[492,2989,2998],[510,2989,2998],[511,2989,2998],[528,2989,2998],[569,2989,2998],[579,2989,2998],[583,2989,2998],[585,2989,2998],[596,2989,2998],[613,2989,3007],[616,2989,3007],[626,2997,3007],[630,2997,3011],[631,2997,3011],[635,3006,3011],[643,3006,3017],[650,3014,3017],[665,3014,3017],[666,3014,3017],[674,3014,3017],[675,3014,3017],[687,3014,3017],[689,3014,3017],[700,3014,3017],[718,3014,3017],[721,3014,3023],[733,3014,3023],[740,3019,3023],[754,3019,3023],[756,3019,3026],[758,3019,3026],[759,3019,3026],[763,3019,3026],[774,3019,3026],[785,3019,3026],[797,3019,3026],[812,3019,3026],[816,3019,3026],[831,3019,3026],[844,3019,3025],[859,3017,3025],[863,3017,3025],[867,3014,3025],[875,3014,3025],[885,3014,3025],[887,3014,3025],[889,3014,3025],[890,3014,3024],[895,3014,3024],[903,3011,3024],[913,3011,3024],[920,3011,3024],[923,3011,3024],[930,3011,3024]],"events":3,"read_later":1},{"series":[[0,0,2939],[23,0,2939],[32,0,2939],[33,0,2939],[57,0,2939],[64,0,2939],[78,0,2939],[122,0,2939],[123,0,2939],[158,0,2939],[164,0,2939],[171,0,2939],[172,0,2939],[185,0,2939],[202,0,2940],[216,2937,2940],[218,2937,2940],[220,2937,2940],[228,2937,2940],[230,2937,2946],[235,2937,2946],[237,2937,2950],[254,2937,2950],[267,2937,2950],[279,2937,2950],[289,2937,2950],[297,2937,2950],[301,2937,2950],[318,2937,2950],[330,2937,2960],[335,2937,2960],[356,2937,2960],[357,2937,2960],[360,2937,2989],[361,2937,2989],[378,2964,2989],[387,2964,2989],[393,2964,2989],[409,2982,2989],[418,2982,2989],[458,2982,2989],[476,2988,2989],[477,2988,2989],[479,2988,2998],[483,2988,2998],[492,2989,2998],[510,2989,2998],[511,2989,2998],[528,2989,2998],[569,2989,2998],[579,2989,2998],[583,2989,2998],[585,2989,2998],[596,2989,2998],[613,2989,3007],[616,2989,3007],[626,2997,3007],[630,2997,3011],[631,2997,3011],[635,3006,3011],[643,3006,3017],[650,3014,3017],[665,3014,3017],[666,3014,3017],[674,3014,3017],[675,3014,3017],[687,3014,3017],[689,3014,3017],[700,3014,3017],[718,3014,3017],[721,3014,3023],[733,3014,3023],[740,3019,3023],[754,3019,3023],[756,3019,3026],[758,3019,3026],[759,3019,3026],[763,3019,3026],[774,3019,3026],[785,3019,3026],[797,3019,3026],[812,3019,3026],[816,3019,3026],[831,3019,3026],[844,3019,3025],[859,3017,3025],[863,3017,3025],[867,3014,3025],[875,3014,3025],[885,3014,3025],[887,3014,3025],[889,3014,3025],[890,3014,3024],[895,3014,3024],[903,3011,3024],[913,3011,3024],[920,3011,3024],[923,3011,3024],[930,3011,3024]],"events":5,"read_later":2}]},{"lane":"H","rounds":[{"series":[[-37,0,10758],[-17,0,10742],[-10,10702,10742],[-9,10702,10742],[-3,10702,10734],[0,10702,10734],[32,10702,10734],[35,10702,10734],[41,10702,10734],[44,10702,10734],[49,10702,10734],[53,10702,10734],[74,10702,10735],[79,10702,10735],[101,10702,10735],[141,10702,10742],[148,10702,10742],[155,10702,10758],[157,10702,10758],[179,10702,11005],[228,10702,11005],[240,10702,11005],[255,10702,10729],[257,10702,10729],[267,10702,10729],[288,10702,10729],[318,10702,10729],[323,10702,10710],[329,10702,10710],[337,10702,10710],[358,10702,10710],[392,10702,10710],[396,10702,10710],[405,10702,10710],[410,10702,10710],[417,10702,10710],[428,10702,10710],[467,10702,10710],[489,10702,10710],[500,10702,10710],[504,10702,10710],[519,10702,10710],[520,10702,10710],[525,10702,10710],[528,10702,10710],[530,10702,10710],[535,10702,10710],[537,10702,10710],[544,10702,10710],[547,10697,10710],[548,10697,10710],[549,10697,10710],[550,10697,10710],[593,10693,10710],[632,10693,10710],[638,10693,10710],[650,10693,10710],[657,10693,10710],[685,10693,10710],[699,10693,10710],[708,10689,10710],[719,10689,10710],[732,10689,10710],[785,10387,10710],[805,10387,10710],[810,10387,10710],[836,10387,10710],[837,10387,10710],[851,10387,10710],[856,10387,10710],[865,10387,10710],[890,10387,10710],[898,10387,10710],[932,10387,10710],[946,10400,10710],[965,10400,10710],[971,10400,10710],[980,10400,10710]],"events":2,"read_later":0},{"series":[[-37,0,10758],[-17,0,10742],[-10,10702,10742],[-9,10702,10742],[-3,10702,10734],[0,10702,10734],[32,10702,10734],[35,10702,10734],[41,10702,10734],[44,10702,10734],[49,10702,10734],[53,10702,10734],[74,10702,10735],[79,10702,10735],[101,10702,10735],[141,10702,10742],[148,10702,10742],[155,10702,10758],[157,10702,10758],[179,10702,11005],[228,10702,11005],[240,10702,11005],[255,10702,10729],[257,10702,10729],[267,10702,10729],[288,10702,10729],[318,10702,10729],[323,10702,10710],[329,10702,10710],[337,10702,10710],[358,10702,10710],[392,10702,10710],[396,10702,10710],[405,10702,10710],[410,10702,10710],[417,10702,10710],[428,10702,10710],[467,10702,10710],[489,10702,10710],[500,10702,10710],[504,10702,10710],[519,10702,10710],[520,10702,10710],[525,10702,10710],[528,10702,10710],[530,10702,10710],[535,10702,10710],[537,10702,10710],[544,10702,10710],[547,10697,10710],[548,10697,10710],[549,10697,10710],[550,10697,10710],[593,10693,10710],[632,10693,10710],[638,10693,10710],[650,10693,10710],[657,10693,10710],[685,10693,10710],[699,10693,10710],[708,10689,10710],[719,10689,10710],[732,10689,10710],[785,10387,10710],[805,10387,10710],[810,10387,10710],[836,10387,10710],[837,10387,10710],[851,10387,10710],[856,10387,10710],[865,10387,10710],[890,10387,10710],[898,10387,10710],[932,10387,10710],[946,10400,10710],[965,10400,10710],[971,10400,10710],[980,10400,10710]],"events":7,"read_later":3}]}],"expected":{"p4_demo":["===== HFT on RISC-V: Phase 4 mini demo (p4_demo) =====\nNexys A7-100T, 50 MHz, 3 RV32IM cores, feed 1024 msgs\ncore L: lane L, stock 3, mean reversion (ema.* instr)\nPREDICTION kernel: 100 updates of stock 3 (feed)\n cyc = ins + 2*br + rd + 33*div + wait\n C  : ins 1593 br 102 rd 1 div 0 wait 0 -> 1798 cyc\n ema: ins 1398 br 102 rd 1 div 0 wait 0 -> 1603 cyc\nROUND 1 (software strategies): feed started\nR1 events (logged live): #change +cycles bid/ask\nR1 #5 +204 17472/17476 BUY  -> ACCEPT pos 1 lat 62\nR1 #6 +344 17471/17475 BUY  -> ACCEPT pos 2 lat 58\nR1 #7 +459 17472/17473 BUY  -> ACCEPT pos 3 lat 79\nR1 #8 +616 17472/17474 BUY  -> ACCEPT pos 4 lat 58\nR1 done: 12 changes, 4 taken, 0 rejected, pos 4\nR1 measured latency 58..79, avg 64 cycles\nROUND 2 (lane hardware + risk): feed started\nR2 events (logged live): #change +cycles bid/ask\nR2 #8 +328 17471/17475 BUY  -> ACCEPT pos 1 lat 58\nR2 #9 +459 17472/17473 BUY  -> ACCEPT pos 2 lat 59\nR2 done: 17 changes, 2 taken, 0 rejected, pos 2\nR2 measured latency 58..59, avg 58 cycles\nKERNEL (ran after round 2, timed; results now)\nKERNEL C  : measured 1798 cyc, predicted 1798 -> PASS\nKERNEL ema: measured 1603 cyc, predicted 1603 -> PASS\ndecisions C = ema = Python: BUY 18 SELL 0 hold 82 -> PASS\nspeedup C / ema: 1.12x (same inputs, same results)\ncore L: PASS\n== live rounds (measured; C and HW rounds use different\n   parameters, decisions differ by design; books equal) ==\nlane round    changes taken rej  cyc/decision min..max, avg\n L  software      12     4   0  58..79, 64\n L  hardware      17     2   0  58..59, 58\n M  software      13     3   0  149..153, 151\n M  hardware      15     4   1  50..62, 55\n H  software      16     2   0  56..58, 57\n H  hardware      11     4   3  44..65, 49\n== kernel: C vs HW, same inputs, cycles measured ==\nCore  C cycles  HW cycles  Speedup  Prediction check\n L        1798       1603    1.12x  PASS (pred 1798/1603)\n M        9839       8804    1.12x  PASS (pred 9839/8804)\n H        1988        N/A      N/A  PASS (pred 1988)\ndecisions C = HW = Python: L PASS, M PASS, H PASS\nP4 DEMO RESULT: PASS (books, predictions, decisions)\n","core M: lane M, stock 6, momentum (mac.* instr, radix-4)\nPREDICTION kernel: 84 updates of stock 6 (feed)\n cyc = ins + 2*br + rd + 17*div + wait\n C  : ins 7600 br 1119 rd 1 div 0 wait 0 -> 9839 cyc\n mac: ins 6565 br 1119 rd 1 div 0 wait 0 -> 8804 cyc\nR1 events (logged live): #change +cycles bid/ask\nR1 #11 +378 2964/2989 BUY  -> ACCEPT pos 1 lat 149\nR1 #12 +596 2989/3007 BUY  -> ACCEPT pos 2 lat 152\nR1 #13 +816 3019/3026 BUY  -> ACCEPT pos 3 lat 153\nR1 done: 13 changes, 3 taken, 0 rejected, pos 3\nR1 measured latency 149..153, avg 151 cycles\nR2 events (logged live): #change +cycles bid/ask\nR2 #11 +335 2937/2960 BUY  -> ACCEPT pos 1 lat 59\nR2 #12 +479 2988/2998 BUY  -> ACCEPT pos 2 lat 51\nR2 #13 +616 2989/3007 BUY  -> ACCEPT pos 3 lat 50\nR2 #14 +740 3019/3026 BUY  -> ACCEPT pos 4 lat 62\nR2 #15 +889 3014/3024 BUY  -> REJECT position limit\nR2 done: 15 changes, 4 taken, 1 rejected, pos 4\nR2 measured latency 50..62, avg 55 cycles\nKERNEL (ran after round 2, timed; results now)\nKERNEL C  : measured 9839 cyc, predicted 9839 -> PASS\nKERNEL mac: measured 8804 cyc, predicted 8804 -> PASS\ndecisions C = mac = Python: BUY 53 SELL 0 hold 31 -> PASS\nspeedup C / mac: 1.12x (same inputs, same results)\ncore M: PASS\n","core H: lane H, stock 9, wide spread + jumps (plain)\nPREDICTION kernel: 76 updates of stock 9 (feed)\n cyc = ins + 2*br + rd + 33*div + wait\n C  : ins 1567 br 210 rd 1 div 0 wait 0 -> 1988 cyc\nR1 events (logged live): #change +cycles bid/ask\nR1 #11 +550 10697/10710 BUY  -> ACCEPT pos 1 lat 58\nR1 #12 +685 10693/10710 BUY  -> ACCEPT pos 2 lat 56\nR1 done: 16 changes, 2 taken, 0 rejected, pos 2\nR1 measured latency 56..58, avg 57 cycles\nR2 events (logged live): #change +cycles bid/ask\nR2 #4 +148 10702/10758 SELL -> REJECT jump cool-down\nR2 #5 +267 10702/10729 BUY  -> ACCEPT pos 1 lat 45\nR2 #6 +396 10702/10710 BUY  -> ACCEPT pos 2 lat 44\nR2 #8 +550 10697/10710 BUY  -> ACCEPT pos 3 lat 65\nR2 #9 +699 10689/10710 BUY  -> ACCEPT pos 4 lat 44\nR2 #10 +810 10387/10710 BUY  -> REJECT position limit\nR2 #11 +932 10400/10710 SELL -> REJECT price band\nR2 done: 11 changes, 4 taken, 3 rejected, pos 4\nR2 measured latency 44..65, avg 49 cycles\nKERNEL (ran after round 2, timed; results now)\nKERNEL C  : measured 1988 cyc, predicted 1988 -> PASS\ndecisions C = Python: BUY 4 SELL 4 hold 68 -> PASS\ncore H: plain core, no custom instr (no HW kernel)\ncore H: PASS\n"],"seg_demo":["===== HFT on RISC-V: C cycles vs hardware cycles =====\nNexys A7-100T, 50 MHz, core L (RV32IM), 1 clock = 20 ns\n\nORDER BOOKS: 512 feed msgs -> 3 lane books\n  check checksum + type, route by stock, update book\n  C   (core L, RV32IM):   28400 cycles  (55.5 per msg)\n  HW  (feed + books):       529 cycles  (1.0 per msg)\n  C books = HW books: 56 levels, 10+0 dropped msgs\n  ==> SPEED-UP: 53.7x\n\n8-digit display (flip the switches):\n  SW0 down: C cycles      SW0 up: hardware cycles\n  SW1 up:   speed-up      SW2 up: per message\ntimer cost (2 cycles) removed from every number\nRESULT: PASS (C = HW, all values equal)\n","",""]}}/*END_VIZ_DATA*/;
+const LANES = "LMH";
+const STOCK = [3, 6, 9];
+const STRAT = ["mean reversion (ema.* instructions)", "momentum (mac.* + radix-4 divider)", "wide spread + jump cool-down"];
+const SVGNS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const PACES = [[0.25, "¼x"], [0.5, "½x"], [1, "1x"], [2, "2x"], [6, "fast"]];
+
+// ---------------- UART demux (same rules as scripts/board_check.py) ----------------
+class Demux {
+  constructor(onLine) { this.state = 0; this.lane = 0; this.cr = false; this.buf = ["", "", ""]; this.onLine = onLine; }
+  push(bytes) {
+    for (const b of bytes) {
+      if (this.state === 0) { const k = LANES.indexOf(String.fromCharCode(b)); this.lane = k < 0 ? 0 : k; this.state = 1; }
+      else if (this.state === 1) this.state = 2;
+      else if (this.state === 2) { this.state = 3; this.cr = false; }
+      else if (b === 0x0D) { if (this.cr) this.add("\r"); this.cr = true; }
+      else if (b === 0x0A) { if (!this.cr) this.add("\n"); this.state = 0; this.cr = false; }
+      else { if (this.cr) this.add("\r"); this.cr = false; this.add(String.fromCharCode(b)); }
+    }
+  }
+  add(ch) {
+    if (ch === "\n") { const l = this.buf[this.lane]; this.buf[this.lane] = ""; this.onLine(this.lane, l); }
+    else this.buf[this.lane] += ch;
+  }
+}
+
+// ---------------- the show: a queue of lines, played at a human pace ----------------
+let queue = [], playing = false, pace = 1, runId = 0, liveStarted = false;
+function enqueue(lane, line) {
+  if (lane === 0 && /^===== HFT on RISC-V/.test(line) && S.gotLines) reset(S.mode);   // the board was reset again: a new run
+  S.gotLines = true;
+  queue.push([lane, line]); if (!playing) play();
+}
+function lineDelay(line) {
+  if (/^R\d #\d+/.test(line)) return 650;
+  if (/done:|measured latency|KERNEL|speedup|SPEED-UP/.test(line)) return 380;
+  return 90;
+}
+async function play() {
+  playing = true;
+  const me = runId;
+  while (queue.length && me === runId) {
+    const [lane, line] = queue.shift();
+    handle(lane, line);
+    await sleep(lineDelay(line) / pace);
+  }
+  if (me === runId) playing = false;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------------- state, reset ----------------
+let S;
+function reset(mode) {
+  runId++; queue = []; playing = false;
+  S = { ev: 0, acc: 0, rej: 0, changes: 0, msgs: 0, lat: [[], [], []], kernel: [{}, {}, {}], round: [0, 0, 0], hwLat: [], mode };
+  $("ticker").textContent = "";
+  ["sMsgs", "sChanges", "sDec", "sAcc", "sRej"].forEach(id => $(id).textContent = "0");
+  $("sLat").textContent = "-";
+  buildLanes(); buildRace(); buildKernel(); $("verdict").textContent = "";
+  $("segCard").classList.add("hidden");
+  setStatus(mode);
+}
+function setStatus(mode) {
+  const p = $("status");
+  p.className = "pill" + (mode === "live" ? " live" : mode ? " replay" : "");
+  p.textContent = mode === "live" ? "LIVE from the board" : mode === "replay" ? "REPLAY (model's expected output)" :
+                  mode === "log" ? "REPLAY (saved board log)" : "no data";
+}
+
+// ---------------- lane charts ----------------
+const W = 640, Hh = 210, PAD = { l: 52, r: 10, t: 10, b: 26 };
+let charts = [];
+function buildLanes() {
+  const box = $("lanes"); box.innerHTML = ""; charts = [];
+  for (let k = 0; k < 3; k++) {
+    const lane = document.createElement("div"); lane.className = "lane";
+    lane.innerHTML = `<h2><span class="tag">LANE ${LANES[k]}</span> stock ${STOCK[k]} <span class="sub">core ${LANES[k]} · ${STRAT[k]}</span>
+      <span class="sub" id="pos${k}"></span></h2><div class="rounds"></div>`;
+    const rr = lane.querySelector(".rounds");
+    charts.push([]);
+    for (let r = 0; r < 2; r++) {
+      const d = document.createElement("div"); d.className = "round";
+      d.innerHTML = `<div class="rt"><span><b>Round ${r + 1}</b> · ${r ? "lane hardware + risk checks" : "software (C on the core)"}</span>
+        <span id="rs${k}${r}">waiting</span></div>`;
+      const svg = document.createElementNS(SVGNS, "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`);
+      d.appendChild(svg); rr.appendChild(d);
+      charts[k].push(makeChart(svg, k, r));
+    }
+    box.appendChild(lane);
+  }
+}
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVGNS, name);
+  for (const a in attrs) e.setAttribute(a, attrs[a]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function makeChart(svg, k, r) {
+  const series = DATA ? DATA.lanes[k].rounds[r].series : [];
+  const both = DATA ? DATA.lanes[k].rounds.flatMap(x => x.series) : [];
+  const xs = both.map(p => p[0]), ps = both.flatMap(p => [p[1], p[2]]).filter(v => v > 0);
+  const x0 = Math.min(0, ...xs), x1 = Math.max(...xs, 100);
+  let lo = Math.min(...ps), hi = Math.max(...ps);
+  const m = Math.max(4, (hi - lo) * 0.08); lo -= m; hi += m;
+  const X = v => PAD.l + (v - x0) / (x1 - x0) * (W - PAD.l - PAD.r);
+  const Y = v => PAD.t + (hi - v) / (hi - lo) * (Hh - PAD.t - PAD.b);
+  const ax = el("g", { class: "axis" }, svg), gr = el("g", { class: "grid" }, svg);
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, y = Y(v);
+    el("line", { x1: PAD.l, x2: W - PAD.r, y1: y, y2: y }, gr);
+    el("text", { x: PAD.l - 6, y: y + 3, "text-anchor": "end" }, ax).textContent = Math.round(v);
+  }
+  const step = niceStep((x1 - x0) / 6);
+  for (let v = Math.ceil(x0 / step) * step; v <= x1; v += step) {
+    const x = X(v);
+    el("line", { x1: x, x2: x, y1: Hh - PAD.b, y2: Hh - PAD.b + 4 }, ax);
+    el("text", { x, y: Hh - 8, "text-anchor": "middle" }, ax).textContent = v + (v ? "" : " cyc");
+  }
+  // bid / ask step lines + the spread between them, drawn up to the cursor
+  const clipId = `c${k}${r}`;
+  const cp = el("clipPath", { id: clipId }, el("defs", {}, svg));
+  const clipRect = el("rect", { x: 0, y: 0, width: X(x0), height: Hh }, cp);
+  const g = el("g", { "clip-path": `url(#${clipId})` }, svg);
+  const pathOf = idx => {
+    let d = "", prev = null;
+    for (const p of series) {
+      const v = p[idx];
+      if (!v) { prev = null; continue; }
+      if (prev === null) d += `M${X(p[0]).toFixed(1)},${Y(v).toFixed(1)}`;
+      else d += `H${X(p[0]).toFixed(1)}V${Y(v).toFixed(1)}`;
+      prev = v;
+    }
+    if (prev !== null) d += `H${X(x1).toFixed(1)}`;
+    return d;
+  };
+  let band = "";
+  for (let i = 0; i < series.length; i++) {
+    const [t, b, a] = series[i], tn = i + 1 < series.length ? series[i + 1][0] : x1;
+    if (b && a) band += `M${X(t)},${Y(a)}H${X(tn)}V${Y(b)}H${X(t)}Z`;
+  }
+  el("path", { d: band, fill: "#4cc2ff", opacity: 0.07 }, g);
+  el("path", { d: pathOf(2), stroke: "var(--ask)", "stroke-width": 1.6, fill: "none" }, g);
+  el("path", { d: pathOf(1), stroke: "var(--bid)", "stroke-width": 1.6, fill: "none" }, g);
+  const cursor = el("line", { class: "cursor", x1: X(x0), x2: X(x0), y1: PAD.t, y2: Hh - PAD.b }, svg);
+  const marks = el("g", {}, svg);
+  return { X, Y, x0, x1, series, clipRect, cursor, marks, at: x0, k, r };
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+function moveCursor(c, to, ms) {
+  const from = c.at, t0 = performance.now(), me = runId;
+  c.at = to;
+  const stepf = now => {
+    if (me !== runId) return;
+    const f = Math.min(1, (now - t0) / Math.max(1, ms)), v = from + (to - from) * (1 - Math.pow(1 - f, 3)), x = c.X(v);
+    c.clipRect.setAttribute("width", x); c.cursor.setAttribute("x1", x); c.cursor.setAttribute("x2", x);
+    if (f < 1) requestAnimationFrame(stepf);
+  };
+  requestAnimationFrame(stepf);
+}
+function bookAt(c, t) {
+  let b = 0, a = 0;
+  for (const p of c.series) { if (p[0] > t) break; b = p[1]; a = p[2]; }
+  return [b, a];
+}
+function addEvent(k, r, e) {
+  const c = charts[k][r];
+  if (!c) return;
+  const x = c.X(e.t);
+  const [b, a] = bookAt(c, e.t);
+  moveCursor(c, Math.min(c.x1, e.t), 500 / pace);
+  const g = el("g", { class: "mk pop" }, c.marks);
+  el("circle", { cx: x, cy: c.Y(b || e.bid), r: 3, fill: "var(--accent)" }, g);
+  el("circle", { cx: x, cy: c.Y(a || e.ask), r: 3, fill: "var(--accent)" }, g);
+  el("line", { x1: x, x2: x, y1: c.Y(a || e.ask), y2: c.Y(b || e.bid), stroke: "var(--accent)", "stroke-width": 1, opacity: .5 }, g);
+  const yb = e.side === "BUY" ? c.Y(a || e.ask) - 12 : c.Y(b || e.bid) + 12;
+  const col = !e.ok ? "var(--rej)" : e.side === "BUY" ? "var(--bid)" : "var(--ask)";
+  if (!e.ok) {
+    el("path", { d: `M${x - 6},${yb - 6}L${x + 6},${yb + 6}M${x + 6},${yb - 6}L${x - 6},${yb + 6}`, stroke: col, "stroke-width": 2.5 }, g);
+  } else if (e.side === "BUY") {
+    el("path", { d: `M${x},${yb - 7}L${x + 7},${yb + 5}L${x - 7},${yb + 5}Z`, fill: col }, g);
+  } else {
+    el("path", { d: `M${x},${yb + 7}L${x + 7},${yb - 5}L${x - 7},${yb - 5}Z`, fill: col }, g);
+  }
+  if (e.ok && e.lat) {
+    const xl = c.X(Math.min(c.x1, e.t + e.lat));
+    el("line", { x1: x, x2: xl, y1: yb, y2: yb, stroke: col, "stroke-width": 1.5, "stroke-dasharray": "2 2" }, g);
+  }
+  const hit = el("rect", { x: x - 10, y: PAD.t, width: 20, height: Hh - PAD.t - PAD.b, fill: "transparent" }, g);
+  const moved = b && (b !== e.bid || a !== e.ask);
+  hit.addEventListener("mousemove", ev => tip(ev, `<b>Lane ${LANES[k]}, round ${r + 1}</b> · change #${e.n}<br>` +
+    `+${e.t} cycles (${(e.t / 50).toFixed(2)} µs)<br>book: bid ${e.bid} / ask ${e.ask}` +
+    (moved ? `<br><span style="color:var(--dim)">(the book moved again before the core read it)</span>` : "") +
+    `<br>decision: <b style="color:${col}">${e.side}</b> → ${e.ok ? "ACCEPT" : "REJECT"}` +
+    (e.ok ? `<br>position ${e.pos} · reaction ${e.lat} cycles (${(e.lat * 20)} ns)` : `<br>reason: ${e.why}`)));
+  hit.addEventListener("mouseleave", () => tip(null));
+}
+function tip(ev, html) {
+  const t = $("tip");
+  if (!ev) { t.style.display = "none"; return; }
+  t.innerHTML = html; t.style.display = "block";
+  t.style.left = Math.min(window.innerWidth - 350, ev.clientX + 14) + "px"; t.style.top = (ev.clientY + 14) + "px";
+}
+
+// ---------------- latency race + kernel ----------------
+function buildRace() {
+  $("race").innerHTML = [0, 1, 2].map(k => `<div class="race-row"><span class="who">${LANES[k]}</span><div>
+    <div class="bar sw"><div id="rb${k}0"></div></div><div class="bar hw"><div id="rb${k}1"></div></div></div>
+    <span id="rt${k}">-</span></div>`).join("") +
+    `<div class="legend" style="margin:6px 0 0"><span><i style="background:var(--warn)"></i>software</span>
+     <span><i style="background:var(--hw)"></i>lane hardware</span></div>`;
+}
+function setRace(k, r, mn, mx, avg) {
+  S.lat[k][r] = { mn, mx, avg };
+  const scale = 170;
+  const b = $(`rb${k}${r}`);
+  b.style.width = Math.min(100, avg / scale * 100) + "%";
+  b.innerHTML = `<small>${avg}</small>`;
+  b.parentElement.title = `${mn}..${mx} cycles, average ${avg}`;
+  const s = S.lat[k][0], h = S.lat[k][1];
+  $(`rt${k}`).innerHTML = s && h ? `${s.avg} → ${h.avg} <span class="gain">${(s.avg / h.avg).toFixed(1)}x</span>` : `${avg} cyc`;
+  if (r === 1) {
+    S.hwLat.push(avg);
+    $("sLat").textContent = Math.round(S.hwLat.reduce((a, b) => a + b, 0) / S.hwLat.length) + " cyc";
+  }
+}
+function buildKernel() {
+  $("kernel").querySelector("tbody").innerHTML = [0, 1, 2].map(k =>
+    `<tr><td>${LANES[k]} <span style="color:var(--dim)">${["ema", "mac", "plain"][k]}</span></td><td id="kc${k}">-</td><td id="kh${k}">-</td>
+     <td id="ks${k}">-</td><td id="kp${k}">-</td><td id="kv${k}"><span class="stamp wait">…</span></td></tr>`).join("");
+}
+
+// ---------------- the text, line by line ----------------
+const RE_EV = /^R(\d) #(\d+) \+(\d+) (\d+)\/(\d+) (BUY|SELL) *-> (ACCEPT|REJECT) ?(?:pos (-?\d+) lat (\d+)|(.*))$/;
+function handle(k, line) {
+  const t = $("ticker");
+  const div = document.createElement("div"); div.className = LANES[k] + " new";
+  div.textContent = `${LANES[k]}: ${line}`;
+  t.appendChild(div); t.scrollTop = t.scrollHeight;
+  setTimeout(() => div.classList.remove("new"), 900);
+  let m;
+  if (/Phase 4 mini demo/.test(line)) { $("help").classList.add("hidden"); }
+  if ((m = line.match(/feed (\d+) msgs/))) { S.feedN = +m[1]; }
+  if ((m = line.match(/^ROUND (\d)/))) {
+    S.msgs += S.feedN || 1024; $("sMsgs").textContent = S.msgs.toLocaleString();
+  }
+  if ((m = line.match(/^R(\d) events/))) {
+    const r = +m[1] - 1; S.round[k] = r;
+    $(`rs${k}${r}`).textContent = "running…";
+  }
+  if ((m = line.match(RE_EV))) {
+    const e = { r: +m[1] - 1, n: +m[2], t: +m[3], bid: +m[4], ask: +m[5], side: m[6], ok: m[7] === "ACCEPT",
+                pos: m[8], lat: m[9] ? +m[9] : 0, why: (m[10] || "").trim() };
+    addEvent(k, e.r, e);
+    S.ev++; $("sDec").textContent = S.ev;
+    if (e.ok) { S.acc++; $("sAcc").textContent = S.acc; $(`pos${k}`).textContent = `position ${e.pos}`; }
+    else { S.rej++; $("sRej").textContent = S.rej; }
+  }
+  if ((m = line.match(/^R(\d) done: (\d+) changes, (\d+) taken, (\d+) rejected, pos (-?\d+)/))) {
+    const r = +m[1] - 1, c = charts[k][r];
+    moveCursor(c, c.x1, 900 / pace);
+    const series = c.series.length;
+    S.changes += series; $("sChanges").textContent = S.changes.toLocaleString();
+    $(`rs${k}${r}`).innerHTML = `<b>${series}</b> book changes · core noticed <b>${m[2]}</b> · took <b>${m[3]}</b> · rejected <b>${m[4]}</b>`;
+  }
+  if ((m = line.match(/^R(\d) measured latency (\d+)\.\.(\d+), avg (\d+)/))) setRace(k, +m[1] - 1, +m[2], +m[3], +m[4]);
+  if ((m = line.match(/^KERNEL (C|ema|mac) *: measured (\d+) cyc, predicted (\d+) -> (PASS|FAIL)/))) {
+    const hw = m[1] !== "C", cell = $(`${hw ? "kh" : "kc"}${k}`);
+    cell.innerHTML = `${(+m[2]).toLocaleString()}`;
+    const p = $(`kp${k}`), prev = p.dataset.v ? p.dataset.v + " / " : "";
+    p.dataset.v = prev + (+m[3]).toLocaleString(); p.textContent = p.dataset.v;
+    S.kernel[k][hw ? "hw" : "c"] = +m[2];
+    S.kernel[k].ok = (S.kernel[k].ok !== false) && m[4] === "PASS";
+    if (S.kernel[k].c && S.kernel[k].hw) $(`ks${k}`).innerHTML = `<span class="gain">${(S.kernel[k].c / S.kernel[k].hw).toFixed(2)}x</span>`;
+    if (k === 2) { $("kh2").textContent = "n/a"; $("ks2").textContent = "-"; }
+    $(`kv${k}`).innerHTML = `<span class="stamp ${S.kernel[k].ok ? "pass" : "fail"}">${S.kernel[k].ok ? "EXACT" : "MISS"}</span>`;
+  }
+  if ((m = line.match(/^P4 DEMO RESULT: (PASS|FAIL)/))) {
+    $("verdict").innerHTML = m[1] === "PASS" ? `<span style="color:var(--bid)">✔ books, predictions and decisions all match the model</span>` :
+                                               `<span style="color:var(--ask)">✘ ${line}</span>`;
+  }
+  // seg_demo
+  if (/C cycles vs hardware cycles/.test(line)) { $("segCard").classList.remove("hidden"); $("help").classList.add("hidden"); }
+  if ((m = line.match(/^ +C +\(core L, RV32IM\): +(\d+) cycles +\((\d+)\.(\d) per msg\)/))) { S.segC = +m[1]; S.segCm = +m[2] * 10 + +m[3]; segUpdate(); }
+  if ((m = line.match(/^ +HW +\(feed \+ books\): +(\d+) cycles +\((\d+)\.(\d) per msg\)/))) { S.segH = +m[1]; S.segHm = +m[2] * 10 + +m[3]; segUpdate(); }
+  if ((m = line.match(/SPEED-UP: (\d+)\.(\d)x/))) { S.segSp = +m[1] * 10 + +m[2]; segUpdate(); }
+}
+
+// ---------------- seg_demo: bars + the 8-digit display with its switches ----------------
+const FONT = { "0": 0x3F, "1": 0x06, "2": 0x5B, "3": 0x4F, "4": 0x66, "5": 0x6D, "6": 0x7D, "7": 0x07, "8": 0x7F, "9": 0x6F,
+               "C": 0x39, "H": 0x76, "S": 0x6D, "P": 0x73, " ": 0, "-": 0x40 };
+let swState = [0, 0, 0];
+function segUpdate() {
+  $("segCard").classList.remove("hidden");
+  if (S.segC) { $("segC").textContent = S.segC.toLocaleString() + " cyc"; $("segBarC").style.width = "100%"; }
+  if (S.segH) {
+    $("segH").textContent = S.segH.toLocaleString() + " cyc";
+    $("segBarH").style.width = Math.max(0.6, S.segH / (S.segC || S.segH) * 100) + "%";
+  }
+  if (S.segSp) $("segSp").textContent = (S.segSp / 10).toFixed(1) + "x";
+  drawDisplay();
+}
+function fill(label, v, tenths) {           // same layout as sw/lib/seg7.h seg7_fill
+  if (v === undefined) return "        ";
+  let num = String(v);
+  if (tenths && num.length < 2) num = "0" + num;
+  const nd = label.replace(/\./g, "").length, room = 8 - nd;
+  num = num.slice(-room);
+  const digits = tenths ? num.slice(0, -1) + "." + num.slice(-1) : num;
+  return label + " ".repeat(room - num.length) + digits;
+}
+function pageText() {
+  const p = swState[2] * 4 + swState[1] * 2 + swState[0];
+  if (p === 0) return fill("C", S.segC);
+  if (p === 1) return fill("H", S.segH);
+  if (p === 4) return fill("C.", S.segCm, true);
+  if (p === 5) return fill("H.", S.segHm, true);
+  return fill("SP", S.segSp, true);
+}
+function drawDisplay() {
+  const svg = $("segSvg"); svg.innerHTML = "";
+  const chars = [];
+  const s = pageText();
+  for (const ch of s) { if (ch === "." && chars.length) chars[chars.length - 1].dp = true; else chars.push({ c: ch, dp: false }); }
+  while (chars.length < 8) chars.push({ c: " ", dp: false });
+  const on = "#ff3b2f", off = "#2a0d0b";
+  chars.slice(0, 8).forEach((d, i) => {
+    const x = 8 + i * 49, y = 8, w = 30, h = 60, t = 5, bits = FONT[d.c.toUpperCase()] || 0;
+    const segs = [[x + t, y, w - 2 * t, t], [x + w - t, y + t, t, h / 2 - t], [x + w - t, y + h / 2, t, h / 2 - t],
+                  [x + t, y + h - t, w - 2 * t, t], [x, y + h / 2, t, h / 2 - t], [x, y + t, t, h / 2 - t], [x + t, y + h / 2 - t / 2, w - 2 * t, t]];
+    segs.forEach((r, b) => el("rect", { x: r[0], y: r[1], width: r[2], height: r[3], rx: 1.5, fill: bits >> b & 1 ? on : off }, svg));
+    el("circle", { cx: x + w + 5, cy: y + h - 3, r: 3, fill: d.dp ? on : off }, svg);
+  });
+}
+function buildSwitches() {
+  $("sws").innerHTML = [2, 1, 0].map(i => `<div class="sw-t" data-i="${i}"><div class="knob"></div>SW${i}</div>`).join("") +
+    `<span style="align-self:center" id="swInfo"></span>`;
+  $("sws").querySelectorAll(".sw-t").forEach(d => d.addEventListener("click", () => {
+    const i = +d.dataset.i; swState[i] ^= 1; d.classList.toggle("up", !!swState[i]); drawDisplay();
+  }));
+}
+
+// ---------------- sources: board, replay, log file ----------------
+$("bConnect").onclick = async () => {
+  if (!("serial" in navigator)) { alert("This browser can't open serial ports. Use Chrome or Edge (Web Serial)."); return; }
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    reset("live"); liveStarted = false;
+    $("help").textContent = "Connected. Press the red CPU RESET button on the board.";
+    $("help").classList.remove("hidden");
+    const dm = new Demux(enqueue), reader = port.readable.getReader();
+    $("bConnect").textContent = "Connected";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        if (!liveStarted) { liveStarted = true; reset("live"); }   // first bytes after connecting: a fresh run
+        dm.push(value);
+      }
+    }
+  } catch (e) { alert("Could not open the port: " + e.message + "\n(Close board_check / PuTTY / Vivado's terminal first.)"); }
+};
+function replayTexts(texts, mode) {
+  reset(mode);
+  // the merger sends the three cores' lines interleaved; replay them round-robin, like the wire
+  const lines = texts.map(t => t.split("\n").filter((l, i, a) => i < a.length - 1 || l));
+  let more = true, i = 0;
+  while (more) { more = false; for (let k = 0; k < 3; k++) if (i < lines[k].length) { enqueue(k, lines[k][i]); more = true; } i++; }
+}
+$("bReplay").onclick = () => DATA && replayTexts(DATA.expected.p4_demo, "replay");
+$("bReplaySeg").onclick = () => DATA && replayTexts(DATA.expected.seg_demo, "replay");
+$("fLog").onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  const txt = await f.text();
+  const texts = ["", "", ""];
+  for (const line of txt.split(/\r?\n/)) {
+    const m = line.match(/^([LMH])[:+] (.*)$/);
+    if (m) texts[LANES.indexOf(m[1])] += m[2] + "\n";
+  }
+  replayTexts(texts, "log");
+  ev.target.value = "";
+};
+$("speed").oninput = () => { const [p, n] = PACES[+$("speed").value]; pace = p; $("speedTxt").textContent = n; };
+
+buildSwitches();
+reset(null);
+if (!DATA) $("help").textContent = "No data block: run python model/viz_data.py";
+</script>
+</body>
+</html>
