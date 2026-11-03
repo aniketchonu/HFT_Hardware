@@ -29,6 +29,9 @@
 //      because crt0.S copies .data back from its saved copy at every start (Step 7):
 //      without that, the second sort finds the array already sorted, takes fewer
 //      cycles and prints a different number
+//   B6 the 8-digit display (seg_demo's): the programs here don't write it, so with
+//      every switch setting all segments stay off; the digit pins scan one digit at
+//      a time (active low, exactly one 0)
 //
 // UART speed: 8 clocks per bit (fast simulation; the board uses 434).
 //
@@ -43,11 +46,15 @@ module tb_top_board;
     reg  CLK100MHZ = 0, CPU_RESETN = 0, UART_TXD_IN = 1;
     wire UART_RXD_OUT;
     wire [15:0] LED;
+    reg  [2:0]  SW = 3'd0;
+    wire        CA, CB, CC, CD, CE, CF, CG, DP;
+    wire [7:0]  AN;
     always #5 CLK100MHZ = ~CLK100MHZ;
 
     top_board #(.CLKS_PER_BIT(CPB), .CORES(3'b111)) dut (
         .CLK100MHZ(CLK100MHZ), .CPU_RESETN(CPU_RESETN),
-        .UART_TXD_IN(UART_TXD_IN), .UART_RXD_OUT(UART_RXD_OUT), .LED(LED));
+        .UART_TXD_IN(UART_TXD_IN), .UART_RXD_OUT(UART_RXD_OUT), .LED(LED),
+        .SW(SW), .CA(CA), .CB(CB), .CC(CC), .CD(CD), .CE(CE), .CF(CF), .CG(CG), .DP(DP), .AN(AN));
 
     wire clk = dut.clk;
 
@@ -326,6 +333,15 @@ module tb_top_board;
         if (LED[3] !== 1'b0)     fail("B4 LED3 on although the exit code is not 0");
         if (LED[2] !== 1'b1)     fail("B4 LED2 off after an exit");
         if (LED[4] !== 1'b1)     fail("B4 LED4 (fail) off although the exit code is not 0");
+
+        // B6: nothing was written to the display: blank on every page
+        for (i = 0; i < 8; i = i + 1) begin
+            SW = i;
+            repeat (20) @(negedge clk);
+            if ({DP, CG, CF, CE, CD, CC, CB, CA} !== 8'hFF) fail("B6 a segment is lit on a page nobody wrote");
+            if (!(AN == 8'hFE || AN == 8'hFD || AN == 8'hFB || AN == 8'hF7 ||
+                  AN == 8'hEF || AN == 8'hDF || AN == 8'hBF || AN == 8'h7F)) fail("B6 not exactly one digit on");
+        end
 
         if (errors == 0) $display("TEST PASSED");
         else             $display("TEST FAILED");
