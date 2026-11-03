@@ -170,7 +170,7 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
         for addr, value, size in r.mmio_writes:
             f.write(f"{addr:08x} {size:x} {value:08x}\n")
     write_cycles(d, r, iss)
-    for f in ("feed.hex", "check_dmem", "irq_at.txt"):
+    for f in ("feed.hex", "check_dmem", "irq_at.txt", "exp_seg.hex"):
         if (d / f).exists():
             (d / f).unlink()
     if feed is not None:
@@ -182,6 +182,8 @@ def emit(name, prog, dmem=(), max_steps=200_000, rx_bytes=None, must_pass=False,
         # the sender waits until this many bytes came out of TX (the program is then
         # ready to receive; the board has a 1-byte RX register, so earlier bytes would be lost)
         (d / "rx_wait.txt").write_text(f"{tx_before_rx[0] if tx_before_rx else 0}\n")
+    if any(iss.seg):                    # it wrote the 8-digit display (seg_demo): tb_soc S6 checks it
+        write_hex(d / "exp_seg.hex", iss.seg, len(iss.seg))
     if irq_at is not None:
         (d / "irq_at.txt").write_text("".join(f"{e}\n" for e in sorted(irq_at)))
     return 2 * iss.core_cycles() + 200      # cycle limit: twice the exact count (room for random freezes)
@@ -1302,7 +1304,7 @@ def main():
     ap.add_argument("--length", type=int, default=250, help="instructions per random program (about)")
     ap.add_argument("--no-smoke", action="store_true", help="don't touch the smoke suite")
     ap.add_argument("--rebuild-c", "--rebuild-smoke", dest="rebuild_c", action="store_true",
-                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed, p4_speed2, lane_demo3) and remake their answers")
+                    help="recompile the C programs (smoke, board_check, benchmarks, book_demo, lanes_check, tri_hello, lane_demo, lane_demo2, p3_bench, p4_demo, p4_speed, p4_speed2, lane_demo3, seg_demo) and remake their answers")
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -1399,6 +1401,8 @@ def main():
     p4s = compiled("p4_speed", a.rebuild_c, feed=demo_feed())
     # the same program on a second feed (512 messages, other seed, a few corrupted ones)
     p4s2 = compiled("p4_speed2", a.rebuild_c, feed=p4s2_feed())
+    # C cycles vs hardware cycles on the 8-digit display (p4_speed's feed work, core L alone)
+    segd = compiled("seg_demo", a.rebuild_c, feed=demo_feed())
     write_list("bench", [("benchmarks", bench)] if bench else [])
 
     # full-system suite for tb_soc (real UART, real counter): program folders + list
@@ -1431,6 +1435,8 @@ def main():
         soc.append(("p4_speed", p4s))
     if p4s2:
         soc.append(("p4_speed2", p4s2))
+    if segd:
+        soc.append(("seg_demo", segd))
     write_list("soc", soc)
     print(f"soc: {len(soc)} programs")
 
