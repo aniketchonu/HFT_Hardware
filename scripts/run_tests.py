@@ -58,7 +58,7 @@ SOC_SRC = ["rtl/top/hft_soc.v", "rtl/mmio/mmio_devices.v", "rtl/mmio/market_regs
            "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v", "rtl/feed/feed_unit.v", "rtl/feed/feed_bram.v",
            "rtl/feed/msg_parser.v", "rtl/orderbook/order_book.v", "rtl/orderbook/book_side.v",
            "rtl/feed/classifier.v", "rtl/feed/dispatcher.v", "rtl/feed/market_lanes.v", "rtl/lanes/ema_unit.v", "rtl/lanes/mom_unit.v",
-           "rtl/lanes/jump_unit.v", "rtl/lanes/risk_check.v"]
+           "rtl/lanes/jump_unit.v", "rtl/lanes/risk_check.v", "rtl/periph/seg7_pages.v"]
 FEED_VECTORS = [PY, "model/gen_feed_vectors.py"]
 BOOK_VECTORS = [PY, "model/gen_book_vectors.py"]
 LANES_VECTORS = [PY, "model/gen_lanes_vectors.py"]
@@ -101,6 +101,9 @@ TESTS = [
      "about": "three cores' text on one UART: tagged pieces, long lines split with '+', partial lines flushed, cores take turns, text back exactly",
      "tb": "tb/periph/tb_uart_merger.v",
      "src": ["rtl/periph/uart_merger.v", "rtl/periph/sync_fifo.v", "rtl/periph/uart_tx.v", "rtl/periph/uart_rx.v"]},
+    {"name": "seg7",
+     "about": "the 8-digit display (seg_demo): 8 pages written / read back, nothing else written, the switches pick the page, each digit in its place, active low, scan order and timing, switch delay, reset",
+     "tb": "tb/periph/tb_seg7_pages.v", "src": ["rtl/periph/seg7_pages.v"]},
     {"name": "mailbox3",
      "about": "mailbox vs a model: right slot, news bits, read clears (strobe only), send on the read's edge wins, 20000 random cycles, KILL",
      "tb": "tb/mmio/tb_mailbox3.v", "src": ["rtl/mmio/mailbox3.v"]},
@@ -204,6 +207,10 @@ TESTS = [
               "source still compiles to that image",
      "pre": [CORE_VECTORS],
      "cmd": [PY, "model/p4_demo_ref.py", "--check"]},
+    {"name": "py_viz_data",
+     "about": "the visual demo tools/viz/hft_replay.html: its price data is up to date with p4_demo on the three-core model, every event p4_demo prints sits on a recorded book change, its Replay text = the model's text",
+     "pre": [CORE_VECTORS],
+     "cmd": [PY, "model/viz_data.py", "--check"]},
     {"name": "py_p4_speed2_data",
      "about": "p4_speed2 (second speed demo): its feed (tb/vectors/feed_p4_speed2: 512 messages, seed 7, a few "
               "corrupted) and the C tables in sw/programs/p4_speed2/p4s_feed.h are up to date with feed_gen.py",
