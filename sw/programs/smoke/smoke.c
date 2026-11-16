@@ -16,7 +16,6 @@ static int32_t table[4] = {7, -3, 100000, -2147483647 - 1}; /* .data   */
 static uint32_t zeros[8];                                  /* .bss    */
 
 static int fails;
-
 static void check(const char *name, uint32_t got, uint32_t want) {
     if (got != want) {
         fails++;
